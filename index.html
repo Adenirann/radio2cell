@@ -1562,8 +1562,11 @@ function loadSamplePreset(kind) {
    comment in the builder). Power is 160000 (configuredMaxTxPower) on
    every carrier and cell. Intra-site relations auto-build as a
    full mesh over the 18 cells (306 relations, LTE↔NR pairs
-   included, both directions); one manual inter-site relation is
-   included as an example. */
+   included, both directions). No manual inter-site relation is
+   included: a manual row's target cell is never created by this
+   build, so a sample must not carry a relation to a placeholder
+   neighbour cell that no stage creates — engineers add real
+   inter-site neighbours themselves in the Relations section. */
 function sampleSiteLTE() {
   var branches = [];
   [
@@ -1764,12 +1767,11 @@ function sampleSiteLTE() {
        NR850 and NR2100 cells on BB2 included; every cell -> every
        other cell, both directions = 306 relations, LTE<->NR pairs
        included; see autoIntraRelations). s.relations holds MANUAL
-       inter-site relations only; the one below is the sample's
-       manual example, kept clearly separate from the auto mesh.
+       inter-site relations only and is EMPTY in this sample: a
+       manual row's target cell is never created by this build, so
+       the sample carries no relation to an uncreated cell.
        excludedIntra lists auto pairs the engineer unticked. */
-    relations: [
-      { id: uid(), src: "LTE700A",  type: "Inter-site", target: "LTE700X",  targetNode: "NBRNODE1" }
-    ],
+    relations: [],
     excludedIntra: []
   };
 }
@@ -1952,11 +1954,10 @@ function sampleSiteLTEOnly() {
       { id: uid(), name: "NR2100C", carrier: "NR2100-S6", rat: "NR", pci: 522, tac: "1001", cellRange: "5000", mimo: "8x4", txPower: "160000" }
     ],
     /* Relations: intra-site relations auto-build as a full mesh over
-       the 18 cells (9 LTE + 9 NR); the one manual inter-site relation below is
-       the sample's example, as in the LTE+NR sample. */
-    relations: [
-      { id: uid(), src: "LTE700A",  type: "Inter-site", target: "LTE700X",  targetNode: "NBRNODE1" }
-    ],
+       the 18 cells (9 LTE + 9 NR); no manual inter-site relation is
+       included, as in the LTE+NR sample — a manual row's target cell
+       is never created by this build. */
+    relations: [],
     excludedIntra: []
   };
 }
@@ -2006,8 +2007,10 @@ function sampleSiteLTEOnly() {
    shape, as in the LTE+NR sample: the tool has no LTE-TDD cell
    build). Power is 160000 on every carrier and cell, MIMO 4x4
    throughout. Intra-site relations auto-build as a full mesh
-   over the 18 cells (306 relations); one manual inter-site
-   relation is included as an example. */
+   over the 18 cells (306 relations); no manual inter-site
+   relation is included — a manual row's target cell is never
+   created by this build, so the sample carries no relation to
+   an uncreated cell. */
 function sampleSiteLTEFourBand() {
   var branches = [];
   [
@@ -2143,11 +2146,10 @@ function sampleSiteLTEFourBand() {
     /* Relations: intra-site relations are NOT hand-entered — they are
        auto-built as a full mesh over all 18 cells (every cell -> every
        other cell, both directions = 306 relations; see
-       autoIntraRelations). The one manual inter-site relation below
-       is the sample's example, as in the other samples. */
-    relations: [
-      { id: uid(), src: "LTE700A",  type: "Inter-site", target: "LTE700X",  targetNode: "NBRNODE1" }
-    ],
+       autoIntraRelations). No manual inter-site relation is included,
+       as in the other samples: a manual row's target cell is never
+       created by this build. */
+    relations: [],
     excludedIntra: []
   };
 }
@@ -4771,8 +4773,33 @@ var STAGES = [
   { key: "relations", file: "09_relations", short: "Relations", title: "Stage 9 — Relations & finishing" }
 ];
 /* Every stage list — picker, tabs, combined output, ZIP — is built
-   from stagesForSite(). */
-function stagesForSite(s) { return STAGES.slice(); }
+   from stagesForSite(). A cell stage for a technology the site
+   does not carry at all is NOT a stage of this site: an LTE-only
+   site has no NR carriers and no NR cells, so Stage 7
+   (07_cells_nr) would come out as a file holding only its header
+   comment and no commands — it is left out of the picker, the
+   output rows, the combined scripts and the ZIP entirely (and,
+   symmetrically, Stage 6 is left out of an NR-only site). The
+   stage returns on its own as soon as a carrier or cell of that
+   technology exists. A site with neither technology yet (a blank
+   design still being built) keeps every stage. */
+function stagesForSite(s) {
+  if (!s) return STAGES.slice();
+  var hasLTE = false, hasNR = false;
+  (s.carriers || []).forEach(function (c) {
+    if (c.rat === "NR") hasNR = true;
+    else if (c.rat === "LTE") hasLTE = true;
+  });
+  (s.cells || []).forEach(function (c) {
+    if (cellRat(s, c) === "NR") hasNR = true; else hasLTE = true;
+  });
+  if (!hasLTE && !hasNR) return STAGES.slice();
+  return STAGES.filter(function (st) {
+    if (st.key === "cells") return hasLTE;
+    if (st.key === "cellsnr") return hasNR;
+    return true;
+  });
+}
 function stageByKey(k) { for (var i = 0; i < STAGES.length; i++) if (STAGES[i].key === k) return STAGES[i]; return null; }
 function selectedKeys() { return stagesForSite(site()).filter(function (st) { return state.selected[st.key] && !stageIgnored(site(), st.key); }).map(function (st) { return st.key; }); }
 /* ---------- per-stage Ignore (partial / scoped builds) ----------
@@ -5969,11 +5996,11 @@ function genBranches(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "ulAttenuation / ulTrafficDelay as 15-value lists filled with the"));
   out.push(comment(fmt, "branch's values (defaults 5 / 17), and rfPortRef to the radio"));
   out.push(comment(fmt, "RfPort it works through — ready when the SectorEquipmentFunction"));
-  out.push(comment(fmt, "is built in Stage 4. After all branch creates, a MERGE step"));
-  out.push(comment(fmt, "sets each branch onto its radio port with one set per branch:"));
-  out.push(comment(fmt, "rfportref (lowercase, as in the user's scripts) to the branch's"));
-  out.push(comment(fmt, "own radio + RfPort from the design — the mapping is per design,"));
-  out.push(comment(fmt, "not always sequential (Branch1->A, Branch2->C, Branch31->B, …)."));
+  out.push(comment(fmt, "is built in Stage 4. That rfPortRef is written ONCE, on the"));
+  out.push(comment(fmt, "create line itself (correct case): Stage 3 emits no follow-up"));
+  out.push(comment(fmt, "set for it — a second set repeating the same link (in any"));
+  out.push(comment(fmt, "spelling) is redundant and, where attribute names are"));
+  out.push(comment(fmt, "case-sensitive, a lowercase variant may not be accepted."));
   var allBranches = inc.branches || [];
   /* AIR/AAS radios build through transceivers: their branches are
      skipped here unless the radio's "Use branches" toggle is on. */
@@ -6028,7 +6055,6 @@ function genBranches(s, inc, fmt, nodeName) {
        set under a dual-technology radio whose branches build
        through the LTE set still gets its creates). */
     var grpCreated = {}, auCreated = {}, augSubCreated = {}, chainPos = {};
-    var mergeList = [];
     function ensureGroup(gnum) {
       if (grpCreated[gnum]) return;
       grpCreated[gnum] = true;
@@ -6082,8 +6108,7 @@ function genBranches(s, inc, fmt, nodeName) {
       if (!radio) out.push(comment(fmt, "!! branch " + b.name + " references radio \"" + b.radio + "\", which does not exist (see design check)"));
       ensureSubunit(gnum, bAuId, slot.subunit);
       out.push(L(fmt, P, path, "create", "RfBranchId=" + ciliQ(fmt, bNum) + "," + branchCreateAttrs(fmt, P, auPath, rfPath, bAtt, bTd)));
-      mergeList.push({ path: path, radio: b.radio, rfPort: b.rfPort, rfPath: rfPath, bNum: bNum, gnum: gnum, name: b.name });
-      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " (branches map onto their own antenna set's subunit AuPorts in set order, 4 per subunit — AuPort is always 4); rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through — the same link is set again in the merge step after all branch creates"));
+      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " (branches map onto their own antenna set's subunit AuPorts in set order, 4 per subunit — AuPort is always 4); rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through, set once on this create line and nowhere else in this stage"));
       out.push(comment(fmt, "  ^ attenuation " + bAtt + " dB and traffic delay " + bTd + " ns are written as 15-value lists (all 15 = the branch's value), DL + UL, on the create line"));
       if (grp) out.push(comment(fmt, "  ^ antenna group: " + grp.name + " · sector " + (bSec == null ? "?" : bSec) + " — this branch belongs to this sector of this group only"));
       if (servingSefs.length > 1) out.push(comment(fmt, "  !! branch " + b.name + " is selected by more than one SEF (" + servingSefs.join(", ") + ") — see design check"));
@@ -6130,34 +6155,13 @@ function genBranches(s, inc, fmt, nodeName) {
       out.push(comment(fmt, "############################################################"));
       orderedBranches(leftovers).forEach(emitBranch);
     }
-    /* Branch -> radio-port MERGE (the user's shape): after every
-       branch create on this node, ONE set per branch merges the
-       branch onto the radio RfPort it works through, as ONE
-       STRAIGHT LINE (his rule: no wrap commands — every command is
-       a single line, exactly like his Base September folder scripts):
-         cmedit set <DN>,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> rfportref="<DN>,Equipment=1,FieldReplaceableUnit=<radio>,RfPort=<L>"
-       The attribute spelling is lowercase "rfportref" exactly as he
-       writes it, and the branch<->port mapping comes from each
-       branch's own radio + RfPort in the design (not sequential).
-       The create line above already carries the same link inline as
-       rfPortRef (CILI style); this set is the merge step he wants
-       visible. Moshell emits the same set with the relative DN. */
-    if (mergeList.length) {
-      out.push(comment(fmt, "------------------------------------------------------------"));
-      out.push(comment(fmt, "BRANCH -> RADIO PORT MERGE — one set per branch (" + mergeList.length + " on this node): each RfBranch is merged onto its radio RfPort"));
-      out.push(comment(fmt, "------------------------------------------------------------"));
-      mergeList.forEach(function (m) {
-        var mergeLine = fmt === "cmedit"
-          ? L(fmt, P, m.path, "set", "rfportref=\"" + P + "," + m.rfPath + "\"")
-          : ST(fmt, P, m.path, "rfportref=" + m.rfPath);
-        /* One straight line, guaranteed: the whole set — MO path and
-           the quoted rfportref value — is a single line with no
-           embedded line break, however long the DN runs. */
-        out.push(String(mergeLine).replace(/[\r\n]+/g, " "));
-      });
-      out.push(comment(fmt, "  ^ merge done: every branch above now points at its radio port (" + mergeList.map(function (m) { return "RfBranch=" + m.bNum + "->" + m.radio + " port " + m.rfPort; }).join(", ") + ")"));
-      out.push("");
-    }
+    /* No branch -> radio-port merge step: each branch's create line
+       above already carries its rfPortRef (correct case) to the
+       radio RfPort it works through, so the link is set exactly
+       once per branch. The old follow-up set per branch repeated
+       the same link under a lowercase "rfportref" spelling —
+       redundant, and not accepted where attribute names are
+       case-sensitive — so it is no longer emitted. */
   });
   return out;
 }
@@ -6313,10 +6317,11 @@ function genCarriers(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "(SectorCarrier=<n>, SectorCarrierId=<n>: 700 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9);"));
   out.push(comment(fmt, "NR carriers carry their own numbering on their home BBU among NR carriers only, band by band"));
   out.push(comment(fmt, "(850 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9), and follow the N066 shape: one NRSectorCarrier per cell, named after the cell,"));
-  out.push(comment(fmt, "semicolon attrs, with CommonBeamforming=1 under it. After the create + SEF link + branch refs,"));
-  out.push(comment(fmt, "ONE set writes the carrier's power and MIMO antenna counts (the user's shape):"));
-  out.push(comment(fmt, "  cmedit set SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,ENodeBFunction=1,SectorCarrier=<n> configuredMaxTxPower=<power>, noOfRxAntennas=<rx>, noOfTxAntennas=<tx>"));
-  out.push(comment(fmt, "(NR carriers get the equivalent set on the NRCarrier MO under its GNBDUFunction.)"));
+  out.push(comment(fmt, "semicolon attrs, with CommonBeamforming=1 under it. Power and MIMO are written"));
+  out.push(comment(fmt, "ONCE per carrier: the LTE SectorCarrier create line itself carries"));
+  out.push(comment(fmt, "configuredMaxTxPower, noOfRxAntennas and noOfTxAntennas — no follow-up set"));
+  out.push(comment(fmt, "repeats them. (The NR create line carries configuredMaxTxPower; its one"));
+  out.push(comment(fmt, "follow-up set carries only the antenna counts, which are not on the NR create.)"));
   out.push(comment(fmt, "Print order: per BBU, the LTE carriers in SectorCarrier number order (1, 2, 3 …),"));
   out.push(comment(fmt, "then the NR carriers in their own number order (1, 2, 3 …) — the stage reads in numeric"));
   out.push(comment(fmt, "order whatever order the carriers were added in the Carriers table."));
@@ -6390,23 +6395,24 @@ function genCarriers(s, inc, fmt, nodeName) {
       else
         out.push(comment(fmt, "  ^ " + c.name + " works through the " + bs.length + " RfBranch(es) selected on " + c.sef + " — one set carries rfBranchRxRef + rfBranchTxRef for the same RfBranches the SEF references in Stage 4 (never inline in the create)"));
     }
-    /* Power + MIMO set — the user's SectorCarrier shape: after the
-       create, the SEF link and the branch refs, ONE set writes
-       configuredMaxTxPower together with the antenna counts of the
-       carrier's MIMO selection (8x4 -> noOfTxAntennas=8,
-       noOfRxAntennas=4):
-         cmedit set ...ENodeBFunction=1,SectorCarrier=<n> configuredMaxTxPower=<power>, noOfRxAntennas=<rx>, noOfTxAntennas=<tx>
-       NR carriers get the equivalent set on the NRCarrier MO. */
+    /* Power + MIMO — written ONCE per carrier. The LTE SectorCarrier
+       create line itself carries configuredMaxTxPower together with
+       the antenna counts of the carrier's MIMO selection (8x4 ->
+       noOfTxAntennas=8, noOfRxAntennas=4), so NO follow-up set is
+       emitted for LTE: an earlier build repeated all three values
+       in a separate set after the create — pure duplication. The NR
+       create line carries configuredMaxTxPower, and its follow-up
+       set carries only noOfRxAntennas / noOfTxAntennas, which are
+       not on the NR create line, so nothing is set twice there
+       either. */
     var mimoParts = String(effectiveCarrierMimo(c, s)).match(/(\d+)\s*x\s*(\d+)/i);
     var mimoTx = mimoParts ? mimoParts[1] : "4", mimoRx = mimoParts ? mimoParts[2] : "4";
-    var powerMimoAttrs = "configuredMaxTxPower=" + effectiveCarrierPower(c) + ", noOfRxAntennas=" + mimoRx + ", noOfTxAntennas=" + mimoTx;
     if (c.rat === "LTE") {
       var p1 = carrierPathOf(s, c);
       /* CILI create shape: the SectorCarrier create line itself
          carries sectorCarrierId, configuredMaxTxPower, the MIMO
          antenna counts, prsEnabled=true (once) and the
-         sectorFunctionRef (quoted full DN in cmedit) — the separate
-         power/MIMO set below stays for edits. */
+         sectorFunctionRef (quoted full DN in cmedit). */
       var scCreate = "sectorCarrierId=" + ciliQ(fmt, carrierNumOf(s, c)) +
         ",configuredMaxTxPower=" + ciliQ(fmt, effectiveCarrierPower(c)) +
         ",noOfRxAntennas=" + ciliQ(fmt, mimoRx) +
@@ -6416,7 +6422,9 @@ function genCarriers(s, inc, fmt, nodeName) {
       out.push(L(fmt, P, p1, "create", scCreate));
       emitBranchRefs(p1);
       if (sefOk && carrierViaTransceivers(s, c)) { var tcRadio1 = radioOfCarrier(s, c); out.push(ST(fmt, P, p1, "transceiverRef=" + transceiverRefsFor(s, tcRadio1))); out.push(comment(fmt, "  ^ AIR/AAS carrier: the chain link to its SEF is set above as for any carrier; the RF build runs through the transceivers of " + radioTypeOf(tcRadio1) + " radio " + tcRadio1.name + " (its SEF references those transceivers, Stage 4) — no branchRef path (branches mode off)")); }
-      out.push(L(fmt, P, p1, "set", powerMimoAttrs));
+      /* No follow-up power/MIMO set: the create line above already
+         carries configuredMaxTxPower, noOfRxAntennas and
+         noOfTxAntennas — setting them again would duplicate them. */
     } else {
       /* N066 / September NR-add shape (NR-PATTERNS): the
          NRSectorCarrier is named after the CELL — one per cell on
@@ -6470,7 +6478,7 @@ function genCarriers(s, inc, fmt, nodeName) {
       if (!nrCellsOnCar.length) out.push(comment(fmt, "  ^ no cell sits on NR carrier " + c.name + " yet — its NRSectorCarrier is named after the carrier as a fallback; add the cell and the carrier takes the cell's name (N066 naming)"));
       out.push(comment(fmt, "  ^ NRSectorCarrier(s) " + nrNames.join(", ") + " for carrier " + c.name + " — named after the cell, LOCKED, sectorEquipmentFunctionRef -> " + (sefOk ? effSefName : "(no SEF)") + " · bSChannelBwDL/UL=" + c.bw + " · arfcnDL=" + c.arfcn + " / arfcnUL=" + nrArfcnUlOf(c) + " · power " + effectiveCarrierPower(c) + " · CommonBeamforming=1 under each · MIMO set (noOfRxAntennas=" + mimoRx + ", noOfTxAntennas=" + mimoTx + ") from the carrier's MIMO " + effectiveCarrierMimo(c, s)));
     }
-    if (c.rat === "LTE") out.push(comment(fmt, "  ^ power + MIMO set on the carrier in ONE set: configuredMaxTxPower=" + effectiveCarrierPower(c) + " with antenna counts from the carrier's MIMO " + effectiveCarrierMimo(c, s) + " (noOfTxAntennas=" + mimoTx + ", noOfRxAntennas=" + mimoRx + ") — MIMO is set at the RADIO build (Radios table) and inherited by the carrier unless the carrier overrides it (700 band defaults to 4x4, all other bands default to 8x4); cells on this carrier default to this power unless a cell overrides it (default " + DEFAULT_TX_POWER + " for all carriers)"));
+    if (c.rat === "LTE") out.push(comment(fmt, "  ^ power + MIMO carried ONCE, on the carrier create line: configuredMaxTxPower=" + effectiveCarrierPower(c) + " with antenna counts from the carrier's MIMO " + effectiveCarrierMimo(c, s) + " (noOfTxAntennas=" + mimoTx + ", noOfRxAntennas=" + mimoRx + ") — no follow-up set repeats them. MIMO is set at the RADIO build (Radios table) and inherited by the carrier unless the carrier overrides it (700 band defaults to 4x4, all other bands default to 8x4); cells on this carrier default to this power unless a cell overrides it (default " + DEFAULT_TX_POWER + " for all carriers)"));
     out.push("");
   });
   /* Backup pairing under partial builds: the POST normally closes
@@ -6576,7 +6584,7 @@ function genCells(s, inc, fmt, nodeName, ratOnly) {
       var bwK = Number(car.bw) * 1000 || 0;
       var scRef = fmt === "cmedit" ? "[\"" + P + "," + carrierPathOf(s, car) + "\"]" : "[" + carrierPathOf(s, car) + "]";
       var cellAttrs = "eUtranCellFDDId=" + ciliQ(fmt, c.name) +
-        ",additionalPlmnList:[(mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2)]" +
+        ",additionalPlmnList=[(mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2)]" +
         ",additionalPlmnReservedList=[false,false,false,false,false]" +
         ",administrativeState=" + ciliQ(fmt, "LOCKED") +
         ",cellBarred=" + ciliQ(fmt, "BARRED") +
@@ -6808,10 +6816,15 @@ function genSync(s, fmt, nodeName) {
     if (srcName === "GNSS") {
       /* September GPS build (BASE-PATTERNS §19): TimeSyncIO +
          GnssInfo under Synchronization=1, the RadioEquipmentClock
-         with its quality-level structs, its clock reference pointing
-         at this BBU's SyncPort=1, and the DateAndTime time zone.
-         The RadioEquipmentClock created here is the same MO the NGS
-         member hangs off below — it is created exactly once. */
+         with its quality-level structs, and its clock reference
+         pointing at this BBU's SyncPort=1. The RadioEquipmentClock
+         created here is the same MO the NGS member hangs off below
+         — it is created exactly once. No timeZone set is emitted:
+         its target (SystemFunctions=1,SysM=1,TimeM=1,DateAndTime=1)
+         is never created by this build, so the set only worked
+         where that MO already existed on the target node — a
+         dangling set on an uncreated object. The node's time zone
+         is left to the node's own existing DateAndTime config. */
       var bbuUnit = b.name ? bbuRowFruId(s, b) : "1";
       var enc = "Equipment=1,FieldReplaceableUnit=" + bbuUnit + ",SyncPort=1";
       var encV = fmt === "cmedit" ? "\"" + P + "," + enc + "\"" : enc;
@@ -6820,8 +6833,7 @@ function genSync(s, fmt, nodeName) {
       out.push(L(fmt, P, sp + ",RadioEquipmentClock=1", "create", "RadioEquipmentClockId=1,bfnOffset=0,freqDeviationThreshold=5000,minQualityLevel=(qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK),selectionProcessMode=QL_ENABLED,timeHoldoverAlarmConfig=(enable=false,filterTime=3)"));
       clockCreated = true;
       out.push(L(fmt, P, sp + ",RadioEquipmentClock=1,RadioEquipmentClockReference=1", "create", "RadioEquipmentClockReferenceId=1,adminQualityLevel=(qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK),administrativeState=UNLOCKED,encapsulation=" + encV + ",holdOffTime=1000,priority=" + pri + ",useQLFrom=RECEIVED_QL,waitToRestoreTime=60"));
-      out.push(ST(fmt, P, "SystemFunctions=1,SysM=1,TimeM=1,DateAndTime=1", "timeZone=US/Eastern"));
-      out.push(comment(fmt, "  ^ GPS synchronisation for " + (b.name || "this node") + " (September §19 build): TimeSyncIO (encapsulation -> " + bbuUnit + " SyncPort=1, filterTime=12) + GnssInfo (GPS_GLONASS) + RadioEquipmentClock + its reference (priority " + pri + " — this node's sync priority input; holdOffTime=1000, waitToRestoreTime=60) + DateAndTime timeZone=US/Eastern — on a two-node site each node builds its own under its own prefix"));
+      out.push(comment(fmt, "  ^ GPS synchronisation for " + (b.name || "this node") + " (September §19 build): TimeSyncIO (encapsulation -> " + bbuUnit + " SyncPort=1, filterTime=12) + GnssInfo (GPS_GLONASS) + RadioEquipmentClock + its reference (priority " + pri + " — this node's sync priority input; holdOffTime=1000, waitToRestoreTime=60) — on a two-node site each node builds its own under its own prefix. No timeZone set follows: DateAndTime is not created by this build, so nothing here sets an attribute on an MO the script never creates."));
     } else if (srcName === "IEEE 1588") {
       out.push(ST(fmt, P, sp, "syncRefType=IEEE_1588"));
       out.push(ST(fmt, P, sp, "syncRefPriority=" + pri));
@@ -8145,7 +8157,7 @@ function renderDesign() {
   h += sectionShell("sec-branch", "Branches — by antenna group & sector", "branches are separated per sector inside each antenna group — a branch belongs to one sector of one group only · built & connected to the radio RF port BEFORE the SectorEquipmentFunction — Stage 3, ahead of the SEF stage",
     branchLockBanner + branchHtml +
     '<div class="btn-row"><button type="button" class="act-btn ghost" data-add="antennaGroups">+ Add antenna group</button><button type="button" class="act-btn ghost" data-add="branches"' + (_hasAir && !_hasStdRadio ? ' disabled title="Locked — AIR has no branches"' : '') + '>' + (_hasAir && !_hasStdRadio ? 'Add branch — locked (AIR only, no radios)' : '+ Add branch') + '</button></div>' +
-    hintOpen("sec-branch-1") + '<p class="small">Each antenna group is split per sector — currently <strong>' + esc(faceSummaryLine(s)) + '</strong> — the antenna groups are the tower faces, named in Greek sequence (Alpha, Beta, Gamma, Delta, Epsilon, Zeta …), and branches never mix across sectors. A sector whose radio builds through transceivers (AIR/AAS with branches mode off — the NR sample&rsquo;s three AIR sectors) has no branches at all: its block shows the transceiver note instead of branch rows, and Stage 3 stays empty for it. That is the NR rule: <strong>in NR only, whether the branch and antenna build happens depends on the radio</strong> — an AIR radio needs <strong>no branches and no antenna build</strong> (no RfBranches, no antenna set, no AntennaUnit chain), while an NR radio with an external antenna (Standard build) still needs its branches and its NR antenna set above. The LTE + NR sample · 3-sector shows the full branch build instead — 12 branches per sector pair (BR1–BR12 in every pair). A branch&rsquo;s <strong>Antenna group</strong> is a dropdown of your groups and defaults from its radio&rsquo;s sector; changing a branch&rsquo;s radio re-defaults its group to that radio&rsquo;s sector group, and the design check flags any branch left in the wrong group. To expand: <strong>+ Add antenna group</strong> creates the next tower face and names it automatically with the next Greek letter in sequence (Delta, then Epsilon, Zeta, Eta …) — no manual naming needed, though the name stays editable afterwards — and <strong>Add sector</strong> inside a group gives it another sector block (a sector can sit in only one group). Radio and RF port are dropdowns of what you already defined (RF ports follow the radio&rsquo;s 4- or 8-port setting)' + (branchHasSefs ? ', and &ldquo;Will serve SEF&rdquo; is a dropdown of your SEFs. Setting &ldquo;Will serve SEF&rdquo; here ticks the branch in that SEF&rsquo;s Branches list below, and ticking it there updates this column — both views show the same assignment.' : '. There is no SEF assignment in branch setup yet: &ldquo;Will serve SEF&rdquo; only appears in this table once an SEF has been built below, because branches are the requirement that comes first — the branch-to-SEF link is made at SEF setup, in the SectorEquipmentFunction section, from the branches built here.') + ' Every radio carries <strong>one branch per RF port</strong>, and branch numbers run <strong>per sector pair</strong>: the 4-port (700) radio takes <strong>1, 2, 3, 4</strong> on RF ports A&ndash;D and the 8-port (1900/2100) radio takes <strong>5, 6, 7, 8, 9, 10, 11, 12</strong> on RF ports A&ndash;H &mdash; 12 branches per pair, with the same 1&ndash;12 repeating in the next pair (the same number in a different pair is fine; a duplicate inside one pair is flagged in the design check). Adding a radio creates all of its branches automatically with this numbering, and switching a radio between 4 and 8 ports renumbers and completes its branches. Each branch&rsquo;s number, attenuation and traffic delay are set per branch. Stage 3 emits the branches grouped exactly as shown here — under their antenna group, split per sector — creating each one as an <code class="inline">RfBranch</code> under <code class="inline">Equipment=1,AntennaUnitGroup=&lt;group&gt;,RfBranch=&lt;number&gt;</code> whose create line carries <code class="inline">RfBranchId</code>, <code class="inline">auPortRef</code> to one AuPort of an <code class="inline">AntennaSubunit</code> under the <code class="inline">AntennaUnit</code> of the branch&rsquo;s <strong>antenna set</strong> — the set for its sector and its radio&rsquo;s technology, set in the <strong>Antenna sets</strong> block above (LTE default: the site AntennaUnit ID; NR default: the next number) — branches map onto their set&rsquo;s AuPorts in set order, starting at the set&rsquo;s first AntennaSubunit (default 2, as in the September Create_Branch scripts): positions 1–4 → first subunit AuPort 1–4, positions 5–8 → next subunit AuPort 1–4, … — AuPort is always 4 — each subunit and its AuPort 1–4 created before the branches that use them, and every sector&rsquo;s sets are created for each technology ahead of its branches — <code class="inline">dlAttenuation</code> / <code class="inline">dlTrafficDelay</code> / <code class="inline">ulAttenuation</code> / <code class="inline">ulTrafficDelay</code> as 15-value lists filled with the branch&rsquo;s attenuation / delay (defaults 5 / 17), and <code class="inline">rfPortRef</code> to the radio RfPort it works through. After all branch creates, Stage 3 runs a <strong>branch &rarr; radio-port merge</strong>: one separate <code class="inline">set</code> per branch — <code class="inline">rfportref</code> (lowercase, as in the base scripts) to that branch&rsquo;s own radio + RfPort from the design (the mapping is per design, not always sequential: Branch1&rarr;A, Branch2&rarr;C, Branch31&rarr;B, Branch32&rarr;D &hellip;); the create line keeps the same link inline as <code class="inline">rfPortRef</code>, and this set is the visible merge step. Stage 4 then references it from its own sector&rsquo;s SEF (under <code class="inline">NodeSupport=1</code>) via <code class="inline">rfBranchRef</code>.</p>' + hintClose());
+    hintOpen("sec-branch-1") + '<p class="small">Each antenna group is split per sector — currently <strong>' + esc(faceSummaryLine(s)) + '</strong> — the antenna groups are the tower faces, named in Greek sequence (Alpha, Beta, Gamma, Delta, Epsilon, Zeta …), and branches never mix across sectors. A sector whose radio builds through transceivers (AIR/AAS with branches mode off — the NR sample&rsquo;s three AIR sectors) has no branches at all: its block shows the transceiver note instead of branch rows, and Stage 3 stays empty for it. That is the NR rule: <strong>in NR only, whether the branch and antenna build happens depends on the radio</strong> — an AIR radio needs <strong>no branches and no antenna build</strong> (no RfBranches, no antenna set, no AntennaUnit chain), while an NR radio with an external antenna (Standard build) still needs its branches and its NR antenna set above. The LTE + NR sample · 3-sector shows the full branch build instead — 12 branches per sector pair (BR1–BR12 in every pair). A branch&rsquo;s <strong>Antenna group</strong> is a dropdown of your groups and defaults from its radio&rsquo;s sector; changing a branch&rsquo;s radio re-defaults its group to that radio&rsquo;s sector group, and the design check flags any branch left in the wrong group. To expand: <strong>+ Add antenna group</strong> creates the next tower face and names it automatically with the next Greek letter in sequence (Delta, then Epsilon, Zeta, Eta …) — no manual naming needed, though the name stays editable afterwards — and <strong>Add sector</strong> inside a group gives it another sector block (a sector can sit in only one group). Radio and RF port are dropdowns of what you already defined (RF ports follow the radio&rsquo;s 4- or 8-port setting)' + (branchHasSefs ? ', and &ldquo;Will serve SEF&rdquo; is a dropdown of your SEFs. Setting &ldquo;Will serve SEF&rdquo; here ticks the branch in that SEF&rsquo;s Branches list below, and ticking it there updates this column — both views show the same assignment.' : '. There is no SEF assignment in branch setup yet: &ldquo;Will serve SEF&rdquo; only appears in this table once an SEF has been built below, because branches are the requirement that comes first — the branch-to-SEF link is made at SEF setup, in the SectorEquipmentFunction section, from the branches built here.') + ' Every radio carries <strong>one branch per RF port</strong>, and branch numbers run <strong>per sector pair</strong>: the 4-port (700) radio takes <strong>1, 2, 3, 4</strong> on RF ports A&ndash;D and the 8-port (1900/2100) radio takes <strong>5, 6, 7, 8, 9, 10, 11, 12</strong> on RF ports A&ndash;H &mdash; 12 branches per pair, with the same 1&ndash;12 repeating in the next pair (the same number in a different pair is fine; a duplicate inside one pair is flagged in the design check). Adding a radio creates all of its branches automatically with this numbering, and switching a radio between 4 and 8 ports renumbers and completes its branches. Each branch&rsquo;s number, attenuation and traffic delay are set per branch. Stage 3 emits the branches grouped exactly as shown here — under their antenna group, split per sector — creating each one as an <code class="inline">RfBranch</code> under <code class="inline">Equipment=1,AntennaUnitGroup=&lt;group&gt;,RfBranch=&lt;number&gt;</code> whose create line carries <code class="inline">RfBranchId</code>, <code class="inline">auPortRef</code> to one AuPort of an <code class="inline">AntennaSubunit</code> under the <code class="inline">AntennaUnit</code> of the branch&rsquo;s <strong>antenna set</strong> — the set for its sector and its radio&rsquo;s technology, set in the <strong>Antenna sets</strong> block above (LTE default: the site AntennaUnit ID; NR default: the next number) — branches map onto their set&rsquo;s AuPorts in set order, starting at the set&rsquo;s first AntennaSubunit (default 2, as in the September Create_Branch scripts): positions 1–4 → first subunit AuPort 1–4, positions 5–8 → next subunit AuPort 1–4, … — AuPort is always 4 — each subunit and its AuPort 1–4 created before the branches that use them, and every sector&rsquo;s sets are created for each technology ahead of its branches — <code class="inline">dlAttenuation</code> / <code class="inline">dlTrafficDelay</code> / <code class="inline">ulAttenuation</code> / <code class="inline">ulTrafficDelay</code> as 15-value lists filled with the branch&rsquo;s attenuation / delay (defaults 5 / 17), and <code class="inline">rfPortRef</code> to the radio RfPort it works through. That link is written <strong>once</strong>, on the create line itself, in the correct case — Stage 3 emits <strong>no separate follow-up set</strong> for it (an earlier build repeated it per branch under a lowercase <code class="inline">rfportref</code> spelling: redundant, and not accepted where attribute names are case-sensitive). Stage 4 then references it from its own sector&rsquo;s SEF (under <code class="inline">NodeSupport=1</code>) via <code class="inline">rfBranchRef</code>.</p>' + hintClose());
 
   /* ---- SEFs ---- */
   var sefRows = s.sefs.map(function (f) {
@@ -8291,7 +8303,7 @@ function renderDesign() {
     (carRows || '<tr><td colspan="12" class="empty-note">No carriers yet.</td></tr>') +
     '</tbody></table></div><div class="btn-row"><button type="button" class="act-btn ghost" data-add="carriers">+ Add LTE carrier</button><button type="button" class="act-btn ghost" data-add-nr-carrier="1">+ Add NR carrier</button></div>' +
     hintOpen("sec-carrier-mimo") + '<p class="small"><strong>MIMO</strong> is set at the radio build and inherited here — a carrier&rsquo;s MIMO follows the radio it is built on (band defaults: 700 &rarr; 4x4, all other bands &rarr; 8x4); the carrier&rsquo;s own MIMO dropdown stays editable and a per-carrier change is never overridden.</p>' + hintClose() +
-    hintOpen("sec-carrier-1") + '<p class="small"><strong>NR carriers</strong> are added with <strong>+ Add NR carrier</strong> — RAT NR, band <strong>n78</strong>, 100 MHz, with band / bandwidth / MIMO / power fields exactly like LTE (MIMO 8x4 by the band rule, power 160000) — and Stage 5 builds them in the N066 shape — one <code class="inline">NRSectorCarrier</code> per cell, named after the cell, under <code class="inline">GNBDUFunction=1</code> on the carrier&rsquo;s home BBU; switching an existing carrier&rsquo;s RAT dropdown to NR does the same. The build follows one strict chain: <strong>SEF → carrier → cell</strong>. Stage 4 builds the SectorEquipmentFunctions, Stage 5 builds each LTE carrier as a <code class="inline">SectorCarrier</code> under its <code class="inline">ENodeBFunction</code> with a <code class="inline">sectorFunctionRef</code> to the SEF selected here (NR carriers keep <code class="inline">sectorEquipmentFunctionRef</code>) and — for a branch-built carrier — the RfBranch refs (<code class="inline">rfBranchRxRef</code> / <code class="inline">rfBranchTxRef</code>, in ONE clustered set with Rx first, on LTE and NR alike) listing exactly the RfBranches selected on that SEF (the SEF&rsquo;s Stage 4 branch set; AIR/AAS transceiver-built carriers reference transceivers instead), and Stages 6 (LTE) and 7 (NR) build each cell on its carrier. A carrier left on &ldquo;— none —&rdquo; is flagged in the design check and gets no SEF reference in the script. <strong>BBU homing:</strong> the BBU dropdown under each carrier&rsquo;s SEF names the BBU its cells run on — &ldquo;— primary BBU —&rdquo; (the radio&rsquo;s own BBU) by default; the LTE+NR sample&rsquo;s NR850 carriers name <strong>BB2</strong>, so Stages 5–7 <strong>build them (and their cells) on BB2</strong> — created under BB2&rsquo;s own <code class="inline">GNBDUFunction=1</code> (each node numbers its own functions from 1) and referencing the BB2-side SEFs Stage 4 creates for them (<code class="inline">SEF1-BB2</code> / <code class="inline">SEF2-BB2</code> / <code class="inline">SEF3-BB2</code>) — reached through the shared 700 radios&rsquo; DATA_1 RiLinks, while the LTE700 carriers on the same SEFs stay on BB1 (reached through the same radios&rsquo; DATA_2 RiLinks). On BB2 the NR850s are carriers 1/2/3 and the NR2100s (on the shared 1900/2100 radios, SEF7-BB2/SEF8-BB2/SEF9-BB2) are carriers 4/5/6; the Stage 5–7 comments carry that numbering. The design check errors when a named BBU does not exist and warns when the carrier&rsquo;s radio has no RiLink to it. <strong>MIMO</strong> is set per carrier (LTE and NR) from 2x2, 4x4, <strong>8x4</strong>, 8x8 or 64x64: the <strong>700</strong> band defaults to <strong>4x4</strong> and <strong>every other band</strong> (1900, 2100 and any other) defaults to <strong>8x4</strong> — changing the Band re-suggests the matching default, and the MIMO dropdown stays editable afterwards. Stage 5 writes each carrier&rsquo;s MIMO into the script as antenna counts: LTE carriers are created as <code class="inline">SectorCarrier=&lt;n&gt;</code> (numbered on their home BBU among LTE carriers only, band by band — 700 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9 — id = &lt;n&gt;) and NR carriers as one <code class="inline">NRSectorCarrier=&lt;cell&gt;</code> per cell, carrying their own numbering on their home BBU among NR carriers only, band by band the same way (850 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9) — and Stage 5 <strong>prints the carriers in that numeric order</strong>, running straight through 1, 2, 3 &hellip; 9 (per BBU: LTE first, then NR with its own 1&ndash;9), whatever order they were added to this table. After the create + SEF link + branch refs ONE set writes power and MIMO together — <code class="inline">cmedit set &hellip;,ENodeBFunction=1,SectorCarrier=&lt;n&gt; configuredMaxTxPower=&lt;power&gt;, noOfRxAntennas=&lt;rx&gt;, noOfTxAntennas=&lt;tx&gt;</code> (NR carriers get the equivalent set on each NRSectorCarrier, with the NR semicolon separators; 8x4 → noOfTxAntennas=8, noOfRxAntennas=4). <strong>Power</strong> is the raw <code class="inline">configuredMaxTxPower</code> value (not dBm, no scaling): it defaults to <strong>160000</strong> for every carrier, stays editable per carrier, and is the default power for cells on the carrier — Stages 6/7 emit it verbatim as <code class="inline">configuredMaxTxPower=160000</code> unless the cell overrides it.</p>' + hintClose());
+    hintOpen("sec-carrier-1") + '<p class="small"><strong>NR carriers</strong> are added with <strong>+ Add NR carrier</strong> — RAT NR, band <strong>n78</strong>, 100 MHz, with band / bandwidth / MIMO / power fields exactly like LTE (MIMO 8x4 by the band rule, power 160000) — and Stage 5 builds them in the N066 shape — one <code class="inline">NRSectorCarrier</code> per cell, named after the cell, under <code class="inline">GNBDUFunction=1</code> on the carrier&rsquo;s home BBU; switching an existing carrier&rsquo;s RAT dropdown to NR does the same. The build follows one strict chain: <strong>SEF → carrier → cell</strong>. Stage 4 builds the SectorEquipmentFunctions, Stage 5 builds each LTE carrier as a <code class="inline">SectorCarrier</code> under its <code class="inline">ENodeBFunction</code> with a <code class="inline">sectorFunctionRef</code> to the SEF selected here (NR carriers keep <code class="inline">sectorEquipmentFunctionRef</code>) and — for a branch-built carrier — the RfBranch refs (<code class="inline">rfBranchRxRef</code> / <code class="inline">rfBranchTxRef</code>, in ONE clustered set with Rx first, on LTE and NR alike) listing exactly the RfBranches selected on that SEF (the SEF&rsquo;s Stage 4 branch set; AIR/AAS transceiver-built carriers reference transceivers instead), and Stages 6 (LTE) and 7 (NR) build each cell on its carrier. A carrier left on &ldquo;— none —&rdquo; is flagged in the design check and gets no SEF reference in the script. <strong>BBU homing:</strong> the BBU dropdown under each carrier&rsquo;s SEF names the BBU its cells run on — &ldquo;— primary BBU —&rdquo; (the radio&rsquo;s own BBU) by default; the LTE+NR sample&rsquo;s NR850 carriers name <strong>BB2</strong>, so Stages 5–7 <strong>build them (and their cells) on BB2</strong> — created under BB2&rsquo;s own <code class="inline">GNBDUFunction=1</code> (each node numbers its own functions from 1) and referencing the BB2-side SEFs Stage 4 creates for them (<code class="inline">SEF1-BB2</code> / <code class="inline">SEF2-BB2</code> / <code class="inline">SEF3-BB2</code>) — reached through the shared 700 radios&rsquo; DATA_1 RiLinks, while the LTE700 carriers on the same SEFs stay on BB1 (reached through the same radios&rsquo; DATA_2 RiLinks). On BB2 the NR850s are carriers 1/2/3 and the NR2100s (on the shared 1900/2100 radios, SEF7-BB2/SEF8-BB2/SEF9-BB2) are carriers 4/5/6; the Stage 5–7 comments carry that numbering. The design check errors when a named BBU does not exist and warns when the carrier&rsquo;s radio has no RiLink to it. <strong>MIMO</strong> is set per carrier (LTE and NR) from 2x2, 4x4, <strong>8x4</strong>, 8x8 or 64x64: the <strong>700</strong> band defaults to <strong>4x4</strong> and <strong>every other band</strong> (1900, 2100 and any other) defaults to <strong>8x4</strong> — changing the Band re-suggests the matching default, and the MIMO dropdown stays editable afterwards. Stage 5 writes each carrier&rsquo;s MIMO into the script as antenna counts: LTE carriers are created as <code class="inline">SectorCarrier=&lt;n&gt;</code> (numbered on their home BBU among LTE carriers only, band by band — 700 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9 — id = &lt;n&gt;) and NR carriers as one <code class="inline">NRSectorCarrier=&lt;cell&gt;</code> per cell, carrying their own numbering on their home BBU among NR carriers only, band by band the same way (850 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9) — and Stage 5 <strong>prints the carriers in that numeric order</strong>, running straight through 1, 2, 3 &hellip; 9 (per BBU: LTE first, then NR with its own 1&ndash;9), whatever order they were added to this table. Power and MIMO are written <strong>once</strong> per carrier: the LTE create line itself carries <code class="inline">configuredMaxTxPower=&lt;power&gt;, noOfRxAntennas=&lt;rx&gt;, noOfTxAntennas=&lt;tx&gt;</code> and no follow-up set repeats them (NR carriers carry the power on their create line too; their one follow-up set carries only the antenna counts, which are not on the NR create; 8x4 → noOfTxAntennas=8, noOfRxAntennas=4). <strong>Power</strong> is the raw <code class="inline">configuredMaxTxPower</code> value (not dBm, no scaling): it defaults to <strong>160000</strong> for every carrier, stays editable per carrier, and is the default power for cells on the carrier — Stages 6/7 emit it verbatim as <code class="inline">configuredMaxTxPower=160000</code> unless the cell overrides it.</p>' + hintClose());
 
   /* ---- Cells — LTE and NR in SEPARATE blocks (the user's rule,
      in the builder as in the scripts): the LTE block holds the
