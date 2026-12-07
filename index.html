@@ -303,11 +303,16 @@
       section.card#sec-sef > header { border-bottom: 6px solid var(--sector-sep); padding-top: 13px; padding-bottom: 13px; }
       section.card#sec-carrier > header { border-bottom: 6px solid var(--carrier-sep); padding-top: 13px; padding-bottom: 13px; }
       section.card#sec-cell > header { border-bottom: 6px solid var(--cell-sep); padding-top: 13px; padding-bottom: 13px; }
-      section.card#sec-sef > header h2, section.card#sec-carrier > header h2, section.card#sec-cell > header h2 { font-weight: 900; font-size: 18px; letter-spacing: .01em; }
-      /* Column-header row: solid head tint, bold labels, heavy rule under it. */
-      #sec-sef .tbl-wrap thead th { background: var(--sector-head); color: var(--ink); font-size: 12.5px; font-weight: 800; padding: 10px 8px; border-bottom: 5px solid var(--sector-sep); }
-      #sec-carrier .tbl-wrap thead th { background: var(--carrier-head); color: var(--ink); font-size: 12.5px; font-weight: 800; padding: 10px 8px; border-bottom: 5px solid var(--carrier-sep); }
-      #sec-cell .tbl-wrap thead th { background: var(--cell-head); color: var(--ink); font-size: 12.5px; font-weight: 800; padding: 10px 8px; border-bottom: 5px solid var(--cell-sep); }
+      /* Font is uniform across every section: SEF / Carrier / Cell
+         card headings and table column headings use exactly the
+         same size and weight as every other section (the base
+         section.card > header h2 and th rules above) — these three
+         stages are told apart by colour, border and separators,
+         never by a different font. */
+      /* Column-header row: solid head tint, heavy rule under it. */
+      #sec-sef .tbl-wrap thead th { background: var(--sector-head); color: var(--ink); padding: 10px 8px; border-bottom: 5px solid var(--sector-sep); }
+      #sec-carrier .tbl-wrap thead th { background: var(--carrier-head); color: var(--ink); padding: 10px 8px; border-bottom: 5px solid var(--carrier-sep); }
+      #sec-cell .tbl-wrap thead th { background: var(--cell-head); color: var(--ink); padding: 10px 8px; border-bottom: 5px solid var(--cell-sep); }
       /* THE entry separator: a 5px dark rule under every single entry,
          with enough row height that the rule never crowds the inputs. */
       #sec-sef .tbl-wrap tbody td { padding: 14px 8px; border-bottom: 5px solid var(--sector-sep); }
@@ -330,20 +335,19 @@
       #sec-carrier .tbl-wrap th:first-child { border-left: 8px solid var(--carrier-sep); }
       #sec-cell .tbl-wrap th:first-child { border-left: 8px solid var(--cell-sep); }
       /* Inputs inside these three tables: taller, 2px near-ink
-         borders on the lifted focus background at rest, semibold
-         14px text — the editable field stands out from the row tint
-         around it instead of blending into it. The entry NAME (first
-         column) is extra-bold and larger: it is the anchor that
-         tells the engineer which entry they are in. */
+         borders on the lifted focus background at rest — the
+         editable field stands out from the row tint around it
+         instead of blending into it. Their font is NOT changed:
+         like the headings above, input text (including the entry
+         name in the first column) uses the same size and weight
+         as the inputs in every other table, so the type stays
+         uniform across all sections. */
       #sec-sef .tbl-wrap td input[type="text"], #sec-sef .tbl-wrap td input[type="number"], #sec-sef .tbl-wrap td select,
       #sec-carrier .tbl-wrap td input[type="text"], #sec-carrier .tbl-wrap td input[type="number"], #sec-carrier .tbl-wrap td select,
       #sec-cell .tbl-wrap td input[type="text"], #sec-cell .tbl-wrap td input[type="number"], #sec-cell .tbl-wrap td select {
-        min-height: 2.75rem; padding: 7px 8px; font-size: 14px; font-weight: 600;
+        min-height: 2.75rem; padding: 7px 8px;
         border: 2px solid var(--ink-2); background: var(--edit-bg-focus); background-color: var(--edit-bg-focus);
       }
-      #sec-sef .tbl-wrap td:first-child input[type="text"],
-      #sec-carrier .tbl-wrap td:first-child input[type="text"],
-      #sec-cell .tbl-wrap td:first-child input[type="text"] { font-weight: 800; font-size: 15px; }
       /* The entry being edited right now washes accent-soft over the
          whole row (over the zebra too), so focus can never drift to
          the wrong SEF / carrier / cell while typing. */
