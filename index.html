@@ -126,7 +126,7 @@
       .toolbar .group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 
       /* ---------- free trial / licence ----------
-         The first 10 script generations are free; after that a
+         The first 3 script generations are free; after that a
          personal licence key unlocks generation for good. The trial
          bar sits directly under the toolbar: remaining count plus
          the licence-key entry toggle. The lock panel appears in the
@@ -1050,7 +1050,7 @@
         </div>
       </div>
     </div>
-    <p class="trial-bar" id="trialBar"><span class="trial-note">Free trial: 10 of 10 generations left.</span><button type="button" class="licence-link" id="licenceToggle" aria-expanded="false" aria-controls="licencePanel">Have a licence key?</button></p>
+    <p class="trial-bar" id="trialBar"><span class="trial-note">Free trial: 3 of 3 generations left.</span><button type="button" class="licence-link" id="licenceToggle" aria-expanded="false" aria-controls="licencePanel">Have a licence key?</button></p>
     <div class="licence-panel" id="licencePanel" hidden>
       <label for="licenceInput">Enter licence key</label>
       <input id="licenceInput" type="text" placeholder="Paste your licence key" autocomplete="off" spellcheck="false" aria-label="Licence key" />
@@ -1061,7 +1061,7 @@
     <div class="trial-lock-wrap" id="trialLock" hidden>
       <div class="trial-lock" role="alert">
         <strong>Free trial ended.</strong>
-        <span>You've used all 10 free script generations. Buy Radio2Cell Pro for $50 (one-time, on Payhip) to keep generating scripts — editing, samples, templates and Excel uploads still work.</span>
+        <span>You've used all 3 free script generations. Buy Radio2Cell Pro for $50 (one-time, on Payhip) to keep generating scripts — editing, samples, templates and Excel uploads still work.</span>
         <span>After purchase, your personal licence key is emailed to you — enter it here to unlock unlimited generations.</span>
         <a class="act-btn" id="buyBtn" href="" target="_blank" rel="noopener" hidden>Buy Radio2Cell Pro — $50</a>
         <div class="licence-row">
@@ -2808,7 +2808,7 @@ function ensureGroupAssignments(s) {
 }
 /* The full design is generated — every sector, every stage. (The
    old Free mode's sector-1-only cut is gone: the tool is now free
-   for 10 full generations, then licence-gated — see the trial /
+   for 3 full generations, then licence-gated — see the trial /
    licence block by the output actions.) */
 function included(s) {
   return { sefs: s.sefs, carriers: s.carriers, cells: s.cells, relations: effectiveRelations(s), radios: s.radios, branches: s.branches || [] };
@@ -11180,7 +11180,7 @@ function licenceKeyEmail(keyStr){
 }
 var LICENCE_STORAGE_KEY = "radio2cellLicensed";
 var LICENCE_EMAIL_KEY = "radio2cellLicensedEmail";
-var TRIAL_LIMIT = 10;
+var TRIAL_LIMIT = 3;
 var TRIAL_KEY = "radio2cellTrialUsed";
 function isLicensed(){
   try { return localStorage.getItem(LICENCE_STORAGE_KEY) === "1"; } catch(e){ return false; }
