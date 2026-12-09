@@ -254,6 +254,13 @@
       section.card#sec-antset { background: var(--branch-bg); border-color: var(--branch-line); }
       section.card#sec-antset > header { background: var(--branch-head); border-bottom-color: var(--branch-line); }
       #sec-antset .tbl-wrap th:first-child, #sec-antset .tbl-wrap td:first-child { background: var(--branch-bg); }
+      /* Antenna sets: the unit / subunit cells spell the MO name out
+         in front of the editable number — "AntennaUnit=2",
+         "AntennaSubunit=1" — exactly as the node dump writes them,
+         so the column reads like the dump instead of a bare digit. */
+      #sec-antset .dn-cell { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+      #sec-antset .dn-lab { font-family: var(--mono); font-size: 13px; }
+      #sec-antset .dn-cell input[type="text"] { width: 3.4rem; min-width: 0; }
       /* LTE / NR cell blocks inside the Cells card: each technology
          has its OWN block — a solid head-tint bar naming the block
          and the script it generates, over its own table. */
@@ -8390,8 +8397,8 @@ function renderDesign() {
     if (st.radio && radioOpts.indexOf(st.radio) < 0) radioOpts.push(st.radio);
     var mp = antennaSetRfMap(s, st);
     return "<tr><td><strong>" + esc(grp ? grp.name : "—") + "</strong><br><span class=\"small\">AntennaUnitGroup=" + gnum + " · " + esc(faceSectorLabel(s, st.sector)) + "</span></td><td>" +
-      txt("antennaSets", st.id, "auId", st.auId) + "</td><td>" +
-      txt("antennaSets", st.id, "subunit", st.subunit) + "</td><td>" +
+      '<span class="dn-cell"><span class="dn-lab">AntennaUnit=</span>' + txt("antennaSets", st.id, "auId", st.auId) + "</span></td><td>" +
+      '<span class="dn-cell"><span class="dn-lab">AntennaSubunit=</span>' + txt("antennaSets", st.id, "subunit", st.subunit) + "</span></td><td>" +
       sel("antennaSets", st.id, "radio", radioOpts, st.radio) +
       (radio ? "<br><span class=\"small\">" + esc(radio.band || "") + (radio.use ? " · " + esc(radio.use) : "") + " · " + radioAuPortCount(radio) + " RF ports</span>" : "<br><span class=\"small\">radio not in the design</span>") +
       "</td><td><span class=\"small\">AuPort 1–</span>" + txt("antennaSets", st.id, "ports", st.ports == null ? "" : st.ports, "num", String(radioAuPortCount(radio))) + "</td><td>" +
