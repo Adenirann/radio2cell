@@ -5635,20 +5635,21 @@ function ciliQ(fmt, v) { return fmt === "cmedit" ? "\"" + v + "\"" : String(v); 
 /* RfBranch create shape (the user's CILI build): everything on the
    create line, attributes separated by "," —
      cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef=["<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>"],dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
-   The AuPort model (the owner's rule, from his rfPortRef dump):
-   every radio has its OWN antenna set — ONE AntennaUnit + ONE
-   AntennaSubunit in its antenna group — and builds through that
-   one subunit: a 4-port radio's subunit carries AuPort 1–4 (its
-   branches take AuPort 1–4 in build order), and an 8-port
+   The AuPort model (26.Q, from the live node model — deviation
+   R1): every radio has its OWN antenna set — ONE AntennaUnit +
+   ONE AntennaSubunit in its antenna group — and builds through
+   that one subunit: a 4-port radio's subunit carries AuPort 1–4
+   (its branches take AuPort 1–4 in build order), and an 8-port
    dual-band radio's single subunit carries AuPort 1–8 (RfPorts
    A–H; its two band groups keep their own branch sets per band
-   under that one subunit). EVERY AuPort is created with its
-   rfPortRef to the radio RfPort it works through — AuPort k ->
-   the RfPort of the radio's k-th branch — the thread that ties a
-   set to its radio (his dump: AntennaUnitGroup=1, AntennaUnit=2,
-   AntennaSubunit=1, AuPort=6 -> FieldReplaceableUnit=RRU-4,
-   RfPort=G). Units, subunits and AuPorts are created in Stage 3
-   before the branches that use them. Attenuation / traffic delay
+   under that one subunit). An AuPort is created with its identity
+   ONLY (AuPortid) — in 26.Q AuPort has NO rfPortRef attribute, so
+   none is written. The AuPort <-> radio thread lives on the
+   RfBranch create: auPortRef to the AuPort at the same port
+   position (AuPort k <-> the radio's k-th branch) alongside the
+   branch's own rfPortRef to the radio's RfPort. Units, subunits
+   and AuPorts are created in Stage 3 before the branches that use
+   them. Attenuation / traffic delay
    are 15-element lists filled with the branch's value (defaults
    5 / 17, editable per branch); the branch's own rfPortRef is a
    single DN to the radio RfPort the branch works through.
@@ -5697,12 +5698,14 @@ function auPortSpanLabel(counts) {
    tower faces in the Branches section). Under each group, EVERY
    RADIO carries its own antenna set: ONE AntennaUnit + ONE
    AntennaSubunit, and the set REFERENCES its radio — in the
-   Antenna sets table, and in Stage 3 through the rfPortRef written
-   on every AuPort create (the owner's dump: AntennaUnitGroup=1
-   holds AntennaUnit=1 -> RRU-1, AntennaUnit=2 -> RRU-4,
+   Antenna sets table, and in Stage 3 through the auPortRef
+   written on every RfBranch create (the AuPort itself carries
+   no rfPortRef in 26.Q): AntennaUnitGroup=1 holds
+   AntennaUnit=1 -> RRU-1, AntennaUnit=2 -> RRU-4,
    AntennaUnit=3 -> RRU-7, each with AntennaSubunit=1, AuPort 1–4
-   on the 4-port radios and AuPort 1–8 on the 8-port radio, every
-   AuPort's rfPortRef pointing at its radio's RfPort in order).
+   on the 4-port radios and AuPort 1–8 on the 8-port radio, each
+   branch's auPortRef pairing its AuPort with its radio's RfPort
+   in order.
    Sets are AUTO-SET from the radio list: the tool knows each
    radio's port count, so a set appears for every radio that
    builds through branches, with —
@@ -5861,11 +5864,13 @@ function effectiveAntennaSet(s, sector, radioName, sets) {
   if (row) return row;
   return { sector: sector, radio: radioName, auId: sector == null ? "1" : defaultAntennaUnitFor(s, sector, radioName), subunit: "1", ports: "" };
 }
-/* The AuPort -> RfPort thread of a set: AuPort k references the
-   RfPort of the radio's k-th branch (build order); AuPorts beyond
-   the branch count take the radio's RfPort letters in order. This
-   is the rfPortRef map the Antenna sets table shows and Stage 3
-   writes on every AuPort create. */
+/* The AuPort <-> RfPort assignment of a set: AuPort k pairs with
+   the RfPort of the radio's k-th branch (build order); AuPorts
+   beyond the branch count take the radio's RfPort letters in
+   order. This is the map the Antenna sets table shows, and the
+   pairing Stage 3 follows when it writes auPortRef on each
+   RfBranch create (in 26.Q the AuPort itself carries no rfPortRef
+   — the reference lives on the branch). */
 function antennaSetRfMap(s, set) {
   var n = antennaSetPorts(s, set);
   var letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -6180,11 +6185,13 @@ function genBranches(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "engineer changed it, and its ONE AntennaSubunit (default 1)"));
   out.push(comment(fmt, "carries AuPort 1–4 on a 4-port radio or AuPort 1–8 on an"));
   out.push(comment(fmt, "8-port radio (or the set's own AuPort span when overridden)."));
-  out.push(comment(fmt, "EVERY AuPort is created with its rfPortRef to the radio"));
-  out.push(comment(fmt, "RfPort it works through — AuPort k -> the RfPort of the"));
-  out.push(comment(fmt, "radio's k-th branch — so which radio a set belongs to is"));
-  out.push(comment(fmt, "never buried: follow rfPortRef from any AuPort straight to"));
-  out.push(comment(fmt, "its radio. A branch maps onto its own radio's subunit: a"));
+  out.push(comment(fmt, "An AuPort is created with its identity ONLY — in the 26.Q"));
+  out.push(comment(fmt, "model AuPort has no rfPortRef attribute, so none is written."));
+  out.push(comment(fmt, "The AuPort <-> radio link lives on the RfBranch: each branch"));
+  out.push(comment(fmt, "carries auPortRef to the AuPort of its own radio's subunit at"));
+  out.push(comment(fmt, "the same port position (AuPort k <-> the radio's k-th branch),"));
+  out.push(comment(fmt, "alongside its rfPortRef to the radio RfPort it works through."));
+  out.push(comment(fmt, "A branch maps onto its own radio's subunit: a"));
   out.push(comment(fmt, "4-port radio's branches take AuPort 1–4 of its subunit, an"));
   out.push(comment(fmt, "8-port radio's branches take AuPort 1–8 of its one subunit"));
   out.push(comment(fmt, "(its two band groups keep their own branch sets per band"));
@@ -6254,8 +6261,9 @@ function genBranches(s, inc, fmt, nodeName) {
        Antenna sets block (auto-set from the radio list, every value
        editable). The subunit carries AuPort 1–4 for a 4-port radio
        or AuPort 1–8 for an 8-port radio (or the set's own AuPort
-       span), each AuPort created with its rfPortRef to the radio
-       RfPort it works through. Each AntennaUnit / subunit / AuPort
+       span), each AuPort created with its identity only (no
+       rfPortRef in 26.Q — the branches reference the AuPorts
+       through auPortRef). Each AntennaUnit / subunit / AuPort
        is created once, before the first branch that maps onto it,
        and every set of a sector is created ahead of that sector's
        branches. */
@@ -6291,12 +6299,15 @@ function genBranches(s, inc, fmt, nodeName) {
       if (!have) out.push(L(fmt, P, asPath, "create", "AntennaSubunitid=" + ciliQ(fmt, subNum)));
       var map = antennaSetRfMap(s, set);
       for (var ak = have + 1; ak <= ports; ak++) {
-        var rfL = (map[ak - 1] && map[ak - 1].rfPort) || "ABCDEFGHIJKLMNOPQRSTUVWXYZ".charAt(ak - 1);
-        var rfPath = "Equipment=1,FieldReplaceableUnit=" + set.radio + ",RfPort=" + rfL;
-        out.push(L(fmt, P, asPath + ",AuPort=" + ak, "create", "AuPortid=" + ciliQ(fmt, ak) + ",rfPortRef=" + (fmt === "cmedit" ? "\"" + P + "," + rfPath + "\"" : rfPath)));
+        /* 26.Q model (deviation R1): an AuPort is created with its
+           identity ONLY (AuPortid) — AuPort has NO rfPortRef
+           attribute in 26.Q, so none is written here. The
+           AuPort <-> radio link lives on the RfBranch create
+           (auPortRef), emitted with the branches below. */
+        out.push(L(fmt, P, asPath + ",AuPort=" + ak, "create", "AuPortid=" + ciliQ(fmt, ak)));
       }
       augSubPorts[key] = ports;
-      if (!have) out.push(comment(fmt, "  ^ AntennaSubunit=" + subNum + " under AntennaUnit=" + auId + " in AntennaUnitGroup=" + gnum + " — the antenna set of radio " + set.radio + ": this ONE subunit serves " + set.radio + " alone, and every AuPort's rfPortRef points at " + set.radio + "'s RfPorts in order (" + map.map(function (m) { return "AuPort " + m.auPort + " -> RfPort " + m.rfPort; }).join(", ") + ") — follow rfPortRef to see which radio a set belongs to"));
+      if (!have) out.push(comment(fmt, "  ^ AntennaSubunit=" + subNum + " under AntennaUnit=" + auId + " in AntennaUnitGroup=" + gnum + " — the antenna set of radio " + set.radio + ": this ONE subunit serves " + set.radio + " alone; its AuPorts are created with their identity only (the 26.Q AuPort has no rfPortRef) — the link to " + set.radio + " is written on each RfBranch below as auPortRef, following this assignment order (" + map.map(function (m) { return "AuPort " + m.auPort + " -> RfPort " + m.rfPort; }).join(", ") + ")"));
     }
     function ensureSetChain(gnum, set) {
       if (!set) return;
@@ -6327,7 +6338,7 @@ function genBranches(s, inc, fmt, nodeName) {
       if (radio && !antennaSetForBranch(s, b, antSets)) out.push(comment(fmt, "!! radio " + b.radio + " has no antenna set — this branch builds on the auto-set default (AntennaUnit=" + bAuId + ", AntennaSubunit=" + bSub + "); add the set for " + b.radio + " in Antenna sets to make its reference explicit (see design check)"));
       ensureSubunit(gnum, bSet, slot.auPort);
       out.push(L(fmt, P, path, "create", "RfBranchId=" + ciliQ(fmt, bNum) + "," + branchCreateAttrs(fmt, P, auPath, rfPath, bAtt, bTd)));
-      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " — the antenna set of radio " + b.radio + ": ONE AntennaUnit + ONE AntennaSubunit per radio, and that AuPort's own rfPortRef (written on its create above) points at " + b.radio + " RfPort " + b.rfPort + "; rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through, set once on this create line and nowhere else in this stage"));
+      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " — the antenna set of radio " + b.radio + ": ONE AntennaUnit + ONE AntennaSubunit per radio, and the AuPort itself carries no reference (26.Q) — this branch's auPortRef is the link; rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through, set once on this create line and nowhere else in this stage"));
       out.push(comment(fmt, "  ^ attenuation " + bAtt + " dB and traffic delay " + bTd + " ns are written as 15-value lists (all 15 = the branch's value), DL + UL, on the create line"));
       if (grp) out.push(comment(fmt, "  ^ antenna group: " + grp.name + " · sector " + (bSec == null ? "?" : bSec) + " — this branch belongs to this sector of this group only"));
       if (servingSefs.length > 1) out.push(comment(fmt, "  !! branch " + b.name + " is selected by more than one SEF (" + servingSefs.join(", ") + ") — see design check"));
@@ -6355,14 +6366,15 @@ function genBranches(s, inc, fmt, nodeName) {
         out.push(comment(fmt, "---------- " + faceSectorLabel(s, sec) + (secRadioNames.length ? " — radio " + secRadioTxt : "") + (secRadioNames.length > 1 ? " — two radios share this tower face (one per BBU)" : "") + " ----------"));
         /* The sector's antenna sets are created here — one chain
            per radio (its AntennaUnit + its ONE AntennaSubunit +
-           its AuPorts with their rfPortRefs) — ahead of the
-           sector's branches. Only sets whose radio has branches
-           on THIS node are created in this node's pass. */
+           its AuPorts, identity only) — ahead of the sector's
+           branches, whose auPortRefs point back at these AuPorts.
+           Only sets whose radio has branches on THIS node are
+           created in this node's pass. */
         var secRadioHere = {};
         secBranches.forEach(function (b) { secRadioHere[b.radio] = true; });
         var secSets = antSets.filter(function (st) { return Number(st.sector) === Number(sec) && secRadioHere[st.radio]; });
         if (secSets.length) {
-          out.push(comment(fmt, "--- antenna set(s) for " + faceSectorLabel(s, sec) + " — ONE AntennaUnit + ONE AntennaSubunit per radio, each set referencing its radio through rfPortRef: " + secSets.map(function (st) { return "AntennaUnit=" + trim(String(st.auId)) + " -> " + st.radio + " (AntennaSubunit=" + (Number(st.subunit) || 1) + ", " + auPortSpanLabel(antennaSetPortCounts(s, st, secBranches, antSets)) + " — " + antennaSetRfMap(s, st).map(function (m) { return "AuPort " + m.auPort + " -> RfPort " + m.rfPort; }).join(", ") + ")"; }).join(" · ") + " ---"));
+          out.push(comment(fmt, "--- antenna set(s) for " + faceSectorLabel(s, sec) + " — ONE AntennaUnit + ONE AntennaSubunit per radio; each set's branches reference its AuPorts through auPortRef in this order: " + secSets.map(function (st) { return "AntennaUnit=" + trim(String(st.auId)) + " -> " + st.radio + " (AntennaSubunit=" + (Number(st.subunit) || 1) + ", " + auPortSpanLabel(antennaSetPortCounts(s, st, secBranches, antSets)) + " — " + antennaSetRfMap(s, st).map(function (m) { return "AuPort " + m.auPort + " -> RfPort " + m.rfPort; }).join(", ") + ")"; }).join(" · ") + " ---"));
           secSets.forEach(function (st) { ensureSetChain(gNum, st); });
         }
         orderedBranches(secBranches).forEach(function (b) { emitted[b.name + "|" + b.radio] = true; emitBranch(b); });
