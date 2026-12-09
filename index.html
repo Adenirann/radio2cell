@@ -458,7 +458,8 @@
          deliberately NOT marked: the Templates section (its fields save
          and load designs — they are not script parameters), read-only
          derived columns (Antenna sets' Sector / Technology / AuPort —
-         AuPort is always 4 — and Cells' PCI split), and individual
+         AuPort follows each radio's port count — and Cells' PCI
+         split), and individual
          tick-list items whose column header or drop-down button already
          carries the mark (SEF branch ticks, carrier Tx/Rx ticks, XMU /
          NGS port ticks, auto-relation ticks). The legend explaining the
@@ -499,8 +500,9 @@
         content: none;
       }
       /* Read-only derived columns keep no mark: Antenna sets' Sector
-         and Technology are derived from the design and AuPort is
-         always 4; Cells' PCI split is calculated from the PCI. */
+         and Technology are derived from the design and AuPort follows
+         each radio's port count (1–4 or 1–8); Cells' PCI split is
+         calculated from the PCI. */
       #sec-antset .tbl-wrap thead th:nth-child(1)::after, #sec-antset .tbl-wrap thead th:nth-child(2)::after,
       #sec-antset .tbl-wrap thead th:nth-child(5)::after,
       #sec-cell .tbl-wrap thead th:nth-child(11)::after {
@@ -3362,9 +3364,10 @@ function carrierPathOf(s, c) {
    Branches are RfBranch MOs under the
    branch's AntennaUnitGroup (Equipment=1,AntennaUnitGroup=<g>,RfBranch=
    <branch number>) — never under a radio RfPort; the RfBranch connects
-   via auPortRef to AuPort=1 of its own AntennaSubunit (one subunit per
-   branch, numbered by the branch's position in its group, created in
-   Stage 3 just before the branch) and carries its dl/ul attenuation
+   via auPortRef to an AuPort of its radio's own AntennaSubunit (one
+   subunit per radio in its antenna set — AuPort 1–4 on a 4-port
+   radio, AuPort 1–8 on an 8-port radio — created in Stage 3 before
+   the branches that use it) and carries its dl/ul attenuation
    and traffic delay as 15-value lists on its create line. Relations sit at CU
    level: NR relations hang off GNBCUCPFunction=<n>,NRCellCU=<cell>
    (not the DU's NRCellDU); LTE relations stay on the ENodeBFunction
@@ -5594,28 +5597,60 @@ function ciliQ(fmt, v) { return fmt === "cmedit" ? "\"" + v + "\"" : String(v); 
 /* RfBranch create shape (the user's CILI build): everything on the
    create line, attributes separated by "," —
      cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef=["<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>"],dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
-   The AuPort model: each AntennaUnitGroup holds AntennaSubunits
-   with AuPort 1–4 each; a branch's auPortRef points at ONE AuPort,
-   branches mapping in group order — and per the September
-   Create_Branch scripts the branch subunits start at
-   AntennaSubunit=2: branch position 1–4 -> AntennaSubunit=2
-   AuPort 1–4, positions 5–8 -> AntennaSubunit=3 AuPort 1–4, and
-   so on. Subunits and their AuPorts are created in Stage 3
+   The AuPort model (the owner's rule, from his rfPortRef dump):
+   every radio builds through ONE AntennaSubunit of its antenna
+   set — a 4-port radio's subunit carries AuPort 1–4 (its branches
+   take AuPort 1–4 in build order), and an 8-port dual-band
+   radio's single subunit carries AuPort 1–8 (RfPorts A–H; its two
+   band groups keep their own branch sets per band under that one
+   subunit). Subunits are handed out per radio in build order
+   starting at the set's first AntennaSubunit number (per the
+   September Create_Branch scripts, default 2 — the number is the
+   set's own value, which can be 1 to 8, never fixed at 1).
+   Subunits and their AuPorts are created in Stage 3
    before the branches that use them. Attenuation / traffic delay
    are 15-element lists filled with the branch's value (defaults
    5 / 17, editable per branch); rfPortRef is a single DN to the
    radio RfPort the branch works through. Moshell emits the same
    create with unquoted ManagedElement-relative DNs. */
 function list15(v) { var a = []; for (var i = 0; i < 15; i++) a.push(String(v)); return "[" + a.join(",") + "]"; }
-function branchAuSlot(posInGroup) { return { subunit: Math.floor((posInGroup - 1) / 4) + 2, auPort: ((posInGroup - 1) % 4) + 1 }; }
-/* AuPort slot inside one antenna set's chain: positions run within
-   the set (per sector and technology), 4 per AntennaSubunit,
-   starting at the set's own first AntennaSubunit number. AuPort is
-   always 4 — every AntennaSubunit carries AuPort 1–4, no setting. */
-function branchAuSlotFrom(pos, start) {
-  var st = Number(start);
-  if (isNaN(st) || st < 1) st = 2;
-  return { subunit: st + Math.floor((pos - 1) / 4), auPort: ((pos - 1) % 4) + 1 };
+/* How many AuPorts a radio's single AntennaSubunit carries: the
+   radio's RF port count — 4 on a 4-port radio (AuPort 1–4), 8 on
+   an 8-port radio (AuPort 1–8). */
+function radioAuPortCount(radio) {
+  var n = radio ? parseInt(radio.rfPorts, 10) : NaN;
+  return isNaN(n) || n < 1 ? 4 : n;
+}
+/* AuPort slot for one branch: the branch's position among its own
+   radio's branches (build order) on the radio's ONE AntennaSubunit
+   of its antenna set — AuPort 1–4 for a 4-port radio, AuPort 1–8
+   for an 8-port radio. The subunit number comes from the set's
+   chain (see chainSubunitFor in genBranches): subunits are handed
+   out per radio from the set's first AntennaSubunit number, which
+   is the set's own editable value — it can be 1 to 8 and is never
+   hard-coded to 1. */
+function branchAuSlotFor(posInRadio, subunitNum) {
+  return { subunit: subunitNum, auPort: posInRadio };
+}
+/* The AuPort span(s) an antenna set's radios need, from the
+   branch-built branches that build through the set: [4] when only
+   4-port radios build through it, [8] for 8-port only, [4, 8]
+   mixed — shown in the Antenna sets table and the Stage 3 set
+   comments so both read the same. */
+function antennaSetPortCounts(s, set, branches, sets) {
+  var counts = [];
+  (branches || []).forEach(function (b) {
+    if (antennaSetForBranch(s, b, sets) !== set) return;
+    var n = radioAuPortCount(byName(s.radios, b.radio));
+    if (counts.indexOf(n) < 0) counts.push(n);
+  });
+  counts.sort(function (a, b) { return a - b; });
+  return counts;
+}
+function auPortSpanLabel(counts) {
+  if (!counts || !counts.length) return "AuPort 1–4";
+  var t = counts.map(function (n) { return "AuPort 1–" + n; }).join(" / ");
+  return counts.length > 1 ? t + " — by radio" : t;
 }
 /* ---- Antenna sets — the place to set AntennaUnit & AntennaSubunit ----
    AntennaUnitGroup already lives in the tool (the antenna groups /
@@ -5627,8 +5662,10 @@ function branchAuSlotFrom(pos, start) {
    creates made FOR EACH SECTOR AND EACH TECHNOLOGY (LTE and NR):
    one antenna set per (sector, technology), each carrying its own
    AntennaUnit ID and first AntennaSubunit number, set in the
-   Antenna sets section. AuPort is always 4 (AuPort 1–4 on every
-   subunit), so it has no setting.
+   Antenna sets section. AuPort follows the radio — AuPort 1–4 on
+   a 4-port radio's subunit, AuPort 1–8 on an 8-port radio's
+   single subunit — so it has no setting of its own; the table
+   shows the span each set's radios need.
    Sets are DERIVED from the design (sectors that carry branch-built
    branches × the technologies present in that sector) and reconciled
    into s.antennaSets rows so the engineer's values persist through
@@ -6103,11 +6140,16 @@ function genBranches(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "(shared LTE+NR radios — one physical antenna unit, all"));
   out.push(comment(fmt, "four ports serving both technologies), otherwise NR ="));
   out.push(comment(fmt, "the next number; first AntennaSubunit = 2 as in the"));
-  out.push(comment(fmt, "September Create_Branch scripts). Branches map onto their own set's"));
-  out.push(comment(fmt, "AntennaSubunit AuPorts: positions 1–4 -> the set's first"));
-  out.push(comment(fmt, "AntennaSubunit AuPort 1–4, positions 5–8 -> the next subunit,"));
-  out.push(comment(fmt, "… — AuPort is always 4 (AuPort 1–4 on every subunit), and"));
-  out.push(comment(fmt, "each subunit and its AuPort 1–4 are created before the"));
+  out.push(comment(fmt, "September Create_Branch scripts). Branches map onto their"));
+  out.push(comment(fmt, "own radio's AntennaSubunit AuPorts: every radio builds"));
+  out.push(comment(fmt, "through ONE subunit of its set — subunits handed out per"));
+  out.push(comment(fmt, "radio in build order from the set's first subunit number"));
+  out.push(comment(fmt, "(the set's own value, never fixed) — a 4-port radio's"));
+  out.push(comment(fmt, "branches take AuPort 1–4 of its subunit, an 8-port"));
+  out.push(comment(fmt, "radio's branches take AuPort 1–8 of its one subunit"));
+  out.push(comment(fmt, "(its two band groups keep their own branch sets per band"));
+  out.push(comment(fmt, "under that shared subunit), and each subunit and its"));
+  out.push(comment(fmt, "AuPorts are created before the"));
   out.push(comment(fmt, "NR follows its radio: NR on an integrated radio (AIR / AAS with"));
   out.push(comment(fmt, "branches mode off — e.g. an AIR unit in an NR-only build) needs"));
   out.push(comment(fmt, "NO branch build and NO antenna build in this stage — no NR"));
@@ -6169,16 +6211,35 @@ function genBranches(s, inc, fmt, nodeName) {
     /* Antenna-set chains on THIS node: the AntennaUnitGroup is
        created once per group; under it, one AntennaUnit +
        AntennaSubunit chain PER ANTENNA SET (per sector and
-       technology, from the Antenna sets block). Branch AuPort
-       positions run WITHIN each set's chain — positions 1–4 on the
-       set's first AntennaSubunit (AuPort 1–4), 5–8 on the next, …
-       Each AntennaUnit / subunit (with its AuPort 1–4 — AuPort is
-       always 4) is created once, before the first branch that maps
-       onto it, and every set of a sector is created ahead of that
-       sector's branches even when no branch maps onto it (an NR
-       set under a dual-technology radio whose branches build
-       through the LTE set still gets its creates). */
-    var grpCreated = {}, auCreated = {}, augSubCreated = {}, chainPos = {};
+       technology, from the Antenna sets block). Inside a set's
+       chain, EVERY RADIO gets ONE AntennaSubunit — subunits are
+       handed out per radio in build order starting at the set's
+       first AntennaSubunit number (the set's own value, which can
+       be 1 to 8, never fixed at 1) — carrying AuPort 1–4 for a
+       4-port radio or AuPort 1–8 for an 8-port radio; a branch
+       takes the AuPort of its position among its own radio's
+       branches. Each AntennaUnit / subunit is created once, before
+       the first branch that maps onto it, and every set of a
+       sector is created ahead of that sector's branches even when
+       no branch maps onto it (an NR set under a dual-technology
+       radio whose branches build through the LTE set still gets
+       its creates). */
+    var grpCreated = {}, auCreated = {}, augSubPorts = {};
+    /* Per-chain radio -> subunit assignment: chainKey identifies a
+       set's chain on this node (group | AntennaUnit | first
+       subunit); each radio that builds through the chain takes the
+       next subunit from the chain's start, and radioBranchPos
+       counts each radio's branches (its AuPort position). */
+    var chainRadioSub = {}, chainRadioNext = {}, radioBranchPos = {};
+    function chainSubunitFor(chainKey, start, radioName) {
+      var rk = chainKey + "|" + radioName;
+      if (chainRadioSub[rk] == null) {
+        var off = chainRadioNext[chainKey] || 0;
+        chainRadioNext[chainKey] = off + 1;
+        chainRadioSub[rk] = start + off;
+      }
+      return chainRadioSub[rk];
+    }
     function ensureGroup(gnum) {
       if (grpCreated[gnum]) return;
       grpCreated[gnum] = true;
@@ -6192,21 +6253,31 @@ function genBranches(s, inc, fmt, nodeName) {
       ensureGroup(gnum);
       out.push(L(fmt, P, "Equipment=1,AntennaUnitGroup=" + gnum + ",AntennaUnit=" + auId, "create", "antennaunitid=" + ciliQ(fmt, auId)));
     }
-    function ensureSubunit(gnum, auId, subNum) {
+    function ensureSubunit(gnum, auId, subNum, ports) {
       var key = gnum + "|" + auId + "|" + subNum;
-      if (augSubCreated[key]) return;
-      augSubCreated[key] = true;
+      var want = ports || 4;
+      var have = augSubPorts[key] || 0;
+      if (have >= want) return;
       ensureAu(gnum, auId);
       var asPath = "Equipment=1,AntennaUnitGroup=" + gnum + ",AntennaUnit=" + auId + ",AntennaSubunit=" + subNum;
-      out.push(L(fmt, P, asPath, "create", "AntennaSubunitid=" + ciliQ(fmt, subNum)));
-      for (var ak = 1; ak <= 4; ak++) out.push(L(fmt, P, asPath + ",AuPort=" + ak, "create", "AuPortid=" + ciliQ(fmt, ak)));
-      out.push(comment(fmt, "  ^ AntennaSubunit=" + subNum + " under AntennaUnit=" + auId + " in AntennaUnitGroup=" + gnum + " with AuPort 1–4 (AuPort is always 4) — branches of its antenna set map onto these AuPorts, 4 per subunit"));
+      if (!have) out.push(L(fmt, P, asPath, "create", "AntennaSubunitid=" + ciliQ(fmt, subNum)));
+      for (var ak = have + 1; ak <= want; ak++) out.push(L(fmt, P, asPath + ",AuPort=" + ak, "create", "AuPortid=" + ciliQ(fmt, ak)));
+      augSubPorts[key] = want;
+      if (!have) out.push(comment(fmt, "  ^ AntennaSubunit=" + subNum + " under AntennaUnit=" + auId + " in AntennaUnitGroup=" + gnum + " with AuPort 1–" + want + " — ONE radio of its antenna set builds through this subunit: a 4-port radio's branches take AuPort 1–4, an 8-port radio's branches take AuPort 1–8 of this same single subunit"));
     }
-    function ensureSetChain(gnum, set) {
+    function ensureSetChain(gnum, set, setBranches) {
       if (!set) return;
       var start = Number(set.subunit);
       if (isNaN(start) || start < 1) start = 2;
-      ensureSubunit(gnum, trim(String(set.auId)), start);
+      var auId = trim(String(set.auId));
+      var chainKey = gnum + "|" + auId + "|" + start;
+      var seen = [];
+      (setBranches || []).forEach(function (b) {
+        if (seen.indexOf(b.radio) >= 0) return;
+        seen.push(b.radio);
+        ensureSubunit(gnum, auId, chainSubunitFor(chainKey, start, b.radio), radioAuPortCount(byName(s.radios, b.radio)));
+      });
+      if (!seen.length) ensureSubunit(gnum, auId, start, 4);
     }
     function emitBranch(b) {
       var radio = byName(s.radios, b.radio);
@@ -6223,16 +6294,17 @@ function genBranches(s, inc, fmt, nodeName) {
       var bStart = bSet ? Number(bSet.subunit) : 2;
       if (isNaN(bStart) || bStart < 1) bStart = 2;
       var chainKey = gnum + "|" + bAuId + "|" + bStart;
-      chainPos[chainKey] = (chainPos[chainKey] || 0) + 1;
-      var slot = branchAuSlotFrom(chainPos[chainKey], bStart);
+      var rKey = chainKey + "|" + b.radio;
+      radioBranchPos[rKey] = (radioBranchPos[rKey] || 0) + 1;
+      var slot = branchAuSlotFor(radioBranchPos[rKey], chainSubunitFor(chainKey, bStart, b.radio));
       var asPath = "Equipment=1,AntennaUnitGroup=" + gnum + ",AntennaUnit=" + bAuId + ",AntennaSubunit=" + slot.subunit;
       var auPath = asPath + ",AuPort=" + slot.auPort;
       var rfPath = "Equipment=1,FieldReplaceableUnit=" + b.radio + ",RfPort=" + b.rfPort;
-      out.push(comment(fmt, "--- " + b.name + " (RfBranch " + bNum + ") -> " + b.radio + " RF port " + b.rfPort + " · " + faceSectorLabel(s, bSec) + " · will serve " + (servingSefs.join(", ") || "(no SEF selected it yet)") + " · AntennaUnit=" + bAuId + ",AntennaSubunit=" + slot.subunit + ",AuPort=" + slot.auPort + " (branch position " + chainPos[chainKey] + " in its antenna set — " + faceSectorLabel(s, bSec) + " · " + (bSet ? bSet.tech : "default") + " · AntennaUnitGroup=" + gnum + ") ---"));
+      out.push(comment(fmt, "--- " + b.name + " (RfBranch " + bNum + ") -> " + b.radio + " RF port " + b.rfPort + " · " + faceSectorLabel(s, bSec) + " · will serve " + (servingSefs.join(", ") || "(no SEF selected it yet)") + " · AntennaUnit=" + bAuId + ",AntennaSubunit=" + slot.subunit + ",AuPort=" + slot.auPort + " (branch " + radioBranchPos[rKey] + " of radio " + b.radio + " on its own subunit in its antenna set — " + faceSectorLabel(s, bSec) + " · " + (bSet ? bSet.tech : "default") + " · AntennaUnitGroup=" + gnum + ") ---"));
       if (!radio) out.push(comment(fmt, "!! branch " + b.name + " references radio \"" + b.radio + "\", which does not exist (see design check)"));
-      ensureSubunit(gnum, bAuId, slot.subunit);
+      ensureSubunit(gnum, bAuId, slot.subunit, Math.max(radioAuPortCount(radio), slot.auPort));
       out.push(L(fmt, P, path, "create", "RfBranchId=" + ciliQ(fmt, bNum) + "," + branchCreateAttrs(fmt, P, auPath, rfPath, bAtt, bTd)));
-      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " (branches map onto their own antenna set's subunit AuPorts in set order, 4 per subunit — AuPort is always 4); rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through, set once on this create line and nowhere else in this stage"));
+      out.push(comment(fmt, "  ^ auPortRef — this branch works through AuPort=" + slot.auPort + " of AntennaSubunit=" + slot.subunit + " under AntennaUnit=" + bAuId + " in AntennaUnitGroup=" + gnum + " (each radio builds through ONE subunit of its antenna set — AuPort 1–4 on a 4-port radio, AuPort 1–8 on an 8-port radio); rfPortRef — the radio RfPort (" + b.radio + " port " + b.rfPort + ") it works through, set once on this create line and nowhere else in this stage"));
       out.push(comment(fmt, "  ^ attenuation " + bAtt + " dB and traffic delay " + bTd + " ns are written as 15-value lists (all 15 = the branch's value), DL + UL, on the create line"));
       if (grp) out.push(comment(fmt, "  ^ antenna group: " + grp.name + " · sector " + (bSec == null ? "?" : bSec) + " — this branch belongs to this sector of this group only"));
       if (servingSefs.length > 1) out.push(comment(fmt, "  !! branch " + b.name + " is selected by more than one SEF (" + servingSefs.join(", ") + ") — see design check"));
@@ -6263,8 +6335,8 @@ function genBranches(s, inc, fmt, nodeName) {
            branches, whether or not a branch maps onto each set. */
         var secSets = antSets.filter(function (st) { return Number(st.sector) === Number(sec); });
         if (secSets.length) {
-          out.push(comment(fmt, "--- antenna set(s) for " + faceSectorLabel(s, sec) + " — " + (secSets.length === 1 && secSets[0].tech === "LTE/NR" ? "ONE set shared by both technologies: " : "one per technology: ") + secSets.map(function (st) { return st.tech + " (AntennaUnit=" + trim(String(st.auId)) + ", first AntennaSubunit=" + (Number(st.subunit) || 2) + ", AuPort 1–4)"; }).join(" · ") + " ---"));
-          secSets.forEach(function (st) { ensureSetChain(gNum, st); });
+          out.push(comment(fmt, "--- antenna set(s) for " + faceSectorLabel(s, sec) + " — " + (secSets.length === 1 && secSets[0].tech === "LTE/NR" ? "ONE set shared by both technologies: " : "one per technology: ") + secSets.map(function (st) { return st.tech + " (AntennaUnit=" + trim(String(st.auId)) + ", first AntennaSubunit=" + (Number(st.subunit) || 2) + ", " + auPortSpanLabel(antennaSetPortCounts(s, st, secBranches, antSets)) + " — one subunit per radio)"; }).join(" · ") + " ---"));
+          secSets.forEach(function (st) { ensureSetChain(gNum, st, orderedBranches(secBranches.filter(function (b) { return antennaSetForBranch(s, b, antSets) === st; }))); });
         }
         orderedBranches(secBranches).forEach(function (b) { emitted[b.name + "|" + b.radio] = true; emitBranch(b); });
       });
@@ -8278,25 +8350,29 @@ function renderDesign() {
      (sector × technology) derived from the design, each with its
      own AntennaUnit and first AntennaSubunit. AntennaUnitGroup
      needs no row here — it already lives in the tool as the antenna
-     groups (tower faces) in the Branches section below. AuPort is
-     always 4, so it is shown fixed, never a setting. */
-  var antSetRows = antennaSetsFor(s).map(function (st) {
+     groups (tower faces) in the Branches section below. AuPort
+     follows each radio's port count (1–4 on a 4-port radio, 1–8 on
+     an 8-port radio's single subunit), so it is derived per set
+     from the radios building through it, never a setting. */
+  var antSetList = antennaSetsFor(s);
+  var antSetBranches = branchBuiltBranches(s);
+  var antSetRows = antSetList.map(function (st) {
     return "<tr><td><strong>" + esc(faceSectorLabel(s, st.sector)) + "</strong></td><td><strong>" + esc(st.tech) + "</strong></td><td>" +
       txt("antennaSets", st.id, "auId", st.auId) + "</td><td>" +
-      txt("antennaSets", st.id, "subunit", st.subunit) + '</td><td>AuPort 1–4 — always 4</td></tr>';
+      txt("antennaSets", st.id, "subunit", st.subunit) + '</td><td>' + auPortSpanLabel(antennaSetPortCounts(s, st, antSetBranches, antSetList)) + '</td></tr>';
   }).join("");
-  h += sectionShell("sec-antset", "Antenna sets — AntennaUnit & AntennaSubunit per sector and technology", "one antenna set for each sector and each technology (LTE / NR) that builds through branches — set the AntennaUnit and the first AntennaSubunit that Stage 3 creates for each set · a sector whose dual-band RRUs are shared between LTE and NR shows ONE combined LTE/NR set — a single AntennaUnit and AntennaSubunit serving both technologies · NR follows its radio: NR on an AIR / AAS radio (integrated antenna — like AIR) gets NO set — no branch build and no antenna build for that NR; NR on a Standard radio (external antenna) gets its NR set as usual · AntennaUnitGroup is already in the tool — the antenna groups (tower faces) in Branches below · AuPort is always 4: every AntennaSubunit gets AuPort 1–4, no setting needed",
+  h += sectionShell("sec-antset", "Antenna sets — AntennaUnit & AntennaSubunit per sector and technology", "one antenna set for each sector and each technology (LTE / NR) that builds through branches — set the AntennaUnit and the first AntennaSubunit that Stage 3 creates for each set · a sector whose dual-band RRUs are shared between LTE and NR shows ONE combined LTE/NR set — a single AntennaUnit and AntennaSubunit serving both technologies · NR follows its radio: NR on an AIR / AAS radio (integrated antenna — like AIR) gets NO set — no branch build and no antenna build for that NR; NR on a Standard radio (external antenna) gets its NR set as usual · AntennaUnitGroup is already in the tool — the antenna groups (tower faces) in Branches below · AuPort follows the radio: one AntennaSubunit per radio — AuPort 1–4 on a 4-port radio, AuPort 1–8 on an 8-port radio, no setting needed",
     '<div class="grid2" style="margin-bottom:10px"><div class="field"><label for="f-auid">AntennaUnit ID</label><input type="text" id="f-auid" data-site="antennaUnitId" value="' + esc(s.antennaUnitId || "") + '" placeholder="1">' + hintOpen("antset-auid") + '<div class="small">Site default for the Stage 3 antenna build: the LTE set in the table below takes this AntennaUnit. A sector whose NR rides on the same dual-band RRUs as its LTE (shared LTE+NR radios) shows ONE combined LTE/NR set with this same AntennaUnit and AntennaSubunit — one physical antenna unit, all four ports serving both technologies; when NR has its own separate radios, its NR set takes the next number. Each set&rsquo;s own AntennaUnit stays editable in its row.</div>' + hintClose() + '</div></div>' +
     '<div class="tbl-wrap"><table><thead><tr><th>Sector</th><th>Technology</th><th>AntennaUnit</th><th>AntennaSubunit (first)</th><th>AuPort</th></tr></thead><tbody>' +
     (antSetRows || '<tr><td colspan="5" class="empty-note">No antenna sets — a set appears here for every sector that carries branch-built branches, one per technology that builds through branches in that sector (or one combined LTE/NR set where the sector&rsquo;s dual-band RRUs are shared between LTE and NR). A technology whose radio builds through transceivers needs no set: in NR only, an AIR / AAS radio (integrated antenna) needs no branch build and no antenna build, so its NR gets no set — only NR on a Standard (external-antenna) radio gets an NR set.</td></tr>') +
     "</tbody></table></div>" +
-    hintOpen("sec-antset-1") + '<p class="small">Stage 3 creates the antenna chain <strong>for each sector and each technology that builds through branches</strong>: under the sector&rsquo;s AntennaUnitGroup it creates the set&rsquo;s <strong>AntennaUnit</strong>, then its <strong>AntennaSubunits</strong> starting at the set&rsquo;s first number, each with <strong>AuPort 1–4 (AuPort is always 4)</strong>. <strong>NR depends on the radio:</strong> NR on an integrated radio — an <strong>AIR</strong> or AAS unit with branches mode off, the usual NR-only AIR build — needs <strong>no branch build and no antenna build</strong>, so it gets <strong>no NR set at all</strong> and Stage 3 creates no AntennaUnit chain for it; that NR builds through the radio&rsquo;s transceivers. NR on a Standard radio (external antenna) builds branches and keeps its NR set exactly like LTE. A branch builds through the set of its own sector for its radio&rsquo;s technology — a branch-built NR radio&rsquo;s branches take the NR set, an LTE radio&rsquo;s the LTE set, and a dual-technology (LTE+NR) radio&rsquo;s branches build through its sector&rsquo;s combined LTE/NR set — the one set created for that sector — because that NR builds through branches too. Inside a set, branches take AuPorts in build order: positions 1–4 on the first AntennaSubunit, 5–8 on the next, and so on. Defaults: the LTE set&rsquo;s AntennaUnit is the AntennaUnit ID set above (default 1) and every first AntennaSubunit defaults to 2, as in the September Create_Branch scripts. <strong>Shared dual-band sectors:</strong> when a sector&rsquo;s NR builds through the same physical dual-band RRUs that carry its LTE (LTE+NR radios — like the shared 700/850 and 1900/2100 radios of the LTE+NR sample), the two technologies share ONE physical antenna unit, so the sector shows ONE combined set — Technology <strong>LTE/NR</strong> — with the single shared AntennaUnit <strong>and</strong> AntennaSubunit range, here and in Stage 3: all four ports serve both technologies. When a sector&rsquo;s NR has separate radios of its own, its NR set instead takes the next AntennaUnit number (1 &rarr; 2) and its own subunits, on its own row. Change any of them here and Stage 3 follows. The sets follow the design: add a sector or a branch-built technology (a carrier of that RAT on a branch-built radio in the sector) and its set appears here; remove them — or move the NR onto an AIR radio — and it goes.</p>' + hintClose());
+    hintOpen("sec-antset-1") + '<p class="small">Stage 3 creates the antenna chain <strong>for each sector and each technology that builds through branches</strong>: under the sector&rsquo;s AntennaUnitGroup it creates the set&rsquo;s <strong>AntennaUnit</strong>, then one <strong>AntennaSubunit</strong> per radio starting at the set&rsquo;s first number, each carrying <strong>AuPort 1–4 on a 4-port radio or AuPort 1–8 on an 8-port radio</strong>. <strong>NR depends on the radio:</strong> NR on an integrated radio — an <strong>AIR</strong> or AAS unit with branches mode off, the usual NR-only AIR build — needs <strong>no branch build and no antenna build</strong>, so it gets <strong>no NR set at all</strong> and Stage 3 creates no AntennaUnit chain for it; that NR builds through the radio&rsquo;s transceivers. NR on a Standard radio (external antenna) builds branches and keeps its NR set exactly like LTE. A branch builds through the set of its own sector for its radio&rsquo;s technology — a branch-built NR radio&rsquo;s branches take the NR set, an LTE radio&rsquo;s the LTE set, and a dual-technology (LTE+NR) radio&rsquo;s branches build through its sector&rsquo;s combined LTE/NR set — the one set created for that sector — because that NR builds through branches too. Inside a set, each radio takes the next AntennaSubunit from the set&rsquo;s first number (the set&rsquo;s own value — it can be 1 to 8, never fixed at 1), and its branches take that subunit&rsquo;s AuPorts in build order — AuPort 1–4 for a 4-port radio, AuPort 1–8 for an 8-port radio, whose two band groups keep their own branch sets per band under the one shared subunit. Defaults: the LTE set&rsquo;s AntennaUnit is the AntennaUnit ID set above (default 1) and every first AntennaSubunit defaults to 2, as in the September Create_Branch scripts. <strong>Shared dual-band sectors:</strong> when a sector&rsquo;s NR builds through the same physical dual-band RRUs that carry its LTE (LTE+NR radios — like the shared 700/850 and 1900/2100 radios of the LTE+NR sample), the two technologies share ONE physical antenna unit, so the sector shows ONE combined set — Technology <strong>LTE/NR</strong> — with the single shared AntennaUnit <strong>and</strong> AntennaSubunit range, here and in Stage 3: all four ports serve both technologies. When a sector&rsquo;s NR has separate radios of its own, its NR set instead takes the next AntennaUnit number (1 &rarr; 2) and its own subunits, on its own row. Change any of them here and Stage 3 follows. The sets follow the design: add a sector or a branch-built technology (a carrier of that RAT on a branch-built radio in the sector) and its set appears here; remove them — or move the NR onto an AIR radio — and it goes.</p>' + hintClose());
 
   var branchLockBanner = _hasAir ? '<div class="air-lock-banner" role="note"><strong>Branches locked for AIR.</strong> ' + (_nrOnly ? 'NR-only design: ' : '') + 'AIR units have no branches and no RfPorts, so no branch can be added for an AIR sector — those sectors build through transceivers (Stage 1) and Stage 3 stays empty for them.' + (_hasStdRadio ? ' <strong>Standard radios in this design keep their branches and RfPorts</strong> — their sectors below stay fully open.' : ' This design has no standard radio, so the branch build has nothing to build here.') + '</div>' : "";
   h += sectionShell("sec-branch", "Branches — by antenna group & sector", "branches are separated per sector inside each antenna group — a branch belongs to one sector of one group only · built & connected to the radio RF port BEFORE the SectorEquipmentFunction — Stage 3, ahead of the SEF stage",
     branchLockBanner + branchHtml +
     '<div class="btn-row"><button type="button" class="act-btn ghost" data-add="antennaGroups">+ Add antenna group</button><button type="button" class="act-btn ghost" data-add="branches"' + (_hasAir && !_hasStdRadio ? ' disabled title="Locked — AIR has no branches"' : '') + '>' + (_hasAir && !_hasStdRadio ? 'Add branch — locked (AIR only, no radios)' : '+ Add branch') + '</button></div>' +
-    hintOpen("sec-branch-1") + '<p class="small">Each antenna group is split per sector — currently <strong>' + esc(faceSummaryLine(s)) + '</strong> — the antenna groups are the tower faces, named in Greek sequence (Alpha, Beta, Gamma, Delta, Epsilon, Zeta …), and branches never mix across sectors. A sector whose radio builds through transceivers (AIR/AAS with branches mode off — the NR sample&rsquo;s three AIR sectors) has no branches at all: its block shows the transceiver note instead of branch rows, and Stage 3 stays empty for it. That is the NR rule: <strong>in NR only, whether the branch and antenna build happens depends on the radio</strong> — an AIR radio needs <strong>no branches and no antenna build</strong> (no RfBranches, no antenna set, no AntennaUnit chain), while an NR radio with an external antenna (Standard build) still needs its branches and its NR antenna set above. The LTE + NR sample · 3-sector shows the full branch build instead — 12 branches per sector pair (BR1–BR12 in every pair). A branch&rsquo;s <strong>Antenna group</strong> is a dropdown of your groups and defaults from its radio&rsquo;s sector; changing a branch&rsquo;s radio re-defaults its group to that radio&rsquo;s sector group, and the design check flags any branch left in the wrong group. To expand: <strong>+ Add antenna group</strong> creates the next tower face and names it automatically with the next Greek letter in sequence (Delta, then Epsilon, Zeta, Eta …) — no manual naming needed, though the name stays editable afterwards — and <strong>Add sector</strong> inside a group gives it another sector block (a sector can sit in only one group). Radio and RF port are dropdowns of what you already defined (RF ports follow the radio&rsquo;s 4- or 8-port setting)' + (branchHasSefs ? ', and &ldquo;Will serve SEF&rdquo; is a dropdown of your SEFs. Setting &ldquo;Will serve SEF&rdquo; here ticks the branch in that SEF&rsquo;s Branches list below, and ticking it there updates this column — both views show the same assignment.' : '. There is no SEF assignment in branch setup yet: &ldquo;Will serve SEF&rdquo; only appears in this table once an SEF has been built below, because branches are the requirement that comes first — the branch-to-SEF link is made at SEF setup, in the SectorEquipmentFunction section, from the branches built here.') + ' Every radio carries <strong>one branch per RF port</strong>, and branch numbers run <strong>per sector pair</strong>: the 4-port (700) radio takes <strong>1, 2, 3, 4</strong> on RF ports A&ndash;D and the 8-port (1900/2100) radio takes <strong>5, 6, 7, 8, 9, 10, 11, 12</strong> on RF ports A&ndash;H &mdash; 12 branches per pair, with the same 1&ndash;12 repeating in the next pair (the same number in a different pair is fine; a duplicate inside one pair is flagged in the design check). Adding a radio creates all of its branches automatically with this numbering, and switching a radio between 4 and 8 ports renumbers and completes its branches. Each branch&rsquo;s number, attenuation and traffic delay are set per branch. Stage 3 emits the branches grouped exactly as shown here — under their antenna group, split per sector — creating each one as an <code class="inline">RfBranch</code> under <code class="inline">Equipment=1,AntennaUnitGroup=&lt;group&gt;,RfBranch=&lt;number&gt;</code> whose create line carries <code class="inline">RfBranchId</code>, <code class="inline">auPortRef</code> to one AuPort of an <code class="inline">AntennaSubunit</code> under the <code class="inline">AntennaUnit</code> of the branch&rsquo;s <strong>antenna set</strong> — the set for its sector and its radio&rsquo;s technology, set in the <strong>Antenna sets</strong> block above (LTE default: the site AntennaUnit ID; a sector whose NR shares its dual-band RRUs with LTE gets ONE combined LTE/NR set on that same AntennaUnit and AntennaSubunit range, otherwise the NR set takes the next number with its own subunits) — branches map onto their set&rsquo;s AuPorts in set order, starting at the set&rsquo;s first AntennaSubunit (default 2, as in the September Create_Branch scripts): positions 1–4 → first subunit AuPort 1–4, positions 5–8 → next subunit AuPort 1–4, … — AuPort is always 4 — each subunit and its AuPort 1–4 created before the branches that use them, and every sector&rsquo;s sets are created for each technology ahead of its branches — <code class="inline">dlAttenuation</code> / <code class="inline">dlTrafficDelay</code> / <code class="inline">ulAttenuation</code> / <code class="inline">ulTrafficDelay</code> as 15-value lists filled with the branch&rsquo;s attenuation / delay (defaults 5 / 17), and <code class="inline">rfPortRef</code> to the radio RfPort it works through. That link is written <strong>once</strong>, on the create line itself, in the correct case — Stage 3 emits <strong>no separate follow-up set</strong> for it (an earlier build repeated it per branch under a lowercase <code class="inline">rfportref</code> spelling: redundant, and not accepted where attribute names are case-sensitive). Stage 4 then references it from its own sector&rsquo;s SEF (under <code class="inline">NodeSupport=1</code>) via <code class="inline">rfBranchRef</code>.</p>' + hintClose());
+    hintOpen("sec-branch-1") + '<p class="small">Each antenna group is split per sector — currently <strong>' + esc(faceSummaryLine(s)) + '</strong> — the antenna groups are the tower faces, named in Greek sequence (Alpha, Beta, Gamma, Delta, Epsilon, Zeta …), and branches never mix across sectors. A sector whose radio builds through transceivers (AIR/AAS with branches mode off — the NR sample&rsquo;s three AIR sectors) has no branches at all: its block shows the transceiver note instead of branch rows, and Stage 3 stays empty for it. That is the NR rule: <strong>in NR only, whether the branch and antenna build happens depends on the radio</strong> — an AIR radio needs <strong>no branches and no antenna build</strong> (no RfBranches, no antenna set, no AntennaUnit chain), while an NR radio with an external antenna (Standard build) still needs its branches and its NR antenna set above. The LTE + NR sample · 3-sector shows the full branch build instead — 12 branches per sector pair (BR1–BR12 in every pair). A branch&rsquo;s <strong>Antenna group</strong> is a dropdown of your groups and defaults from its radio&rsquo;s sector; changing a branch&rsquo;s radio re-defaults its group to that radio&rsquo;s sector group, and the design check flags any branch left in the wrong group. To expand: <strong>+ Add antenna group</strong> creates the next tower face and names it automatically with the next Greek letter in sequence (Delta, then Epsilon, Zeta, Eta …) — no manual naming needed, though the name stays editable afterwards — and <strong>Add sector</strong> inside a group gives it another sector block (a sector can sit in only one group). Radio and RF port are dropdowns of what you already defined (RF ports follow the radio&rsquo;s 4- or 8-port setting)' + (branchHasSefs ? ', and &ldquo;Will serve SEF&rdquo; is a dropdown of your SEFs. Setting &ldquo;Will serve SEF&rdquo; here ticks the branch in that SEF&rsquo;s Branches list below, and ticking it there updates this column — both views show the same assignment.' : '. There is no SEF assignment in branch setup yet: &ldquo;Will serve SEF&rdquo; only appears in this table once an SEF has been built below, because branches are the requirement that comes first — the branch-to-SEF link is made at SEF setup, in the SectorEquipmentFunction section, from the branches built here.') + ' Every radio carries <strong>one branch per RF port</strong>, and branch numbers run <strong>per sector pair</strong>: the 4-port (700) radio takes <strong>1, 2, 3, 4</strong> on RF ports A&ndash;D and the 8-port (1900/2100) radio takes <strong>5, 6, 7, 8, 9, 10, 11, 12</strong> on RF ports A&ndash;H &mdash; 12 branches per pair, with the same 1&ndash;12 repeating in the next pair (the same number in a different pair is fine; a duplicate inside one pair is flagged in the design check). Adding a radio creates all of its branches automatically with this numbering, and switching a radio between 4 and 8 ports renumbers and completes its branches. Each branch&rsquo;s number, attenuation and traffic delay are set per branch. Stage 3 emits the branches grouped exactly as shown here — under their antenna group, split per sector — creating each one as an <code class="inline">RfBranch</code> under <code class="inline">Equipment=1,AntennaUnitGroup=&lt;group&gt;,RfBranch=&lt;number&gt;</code> whose create line carries <code class="inline">RfBranchId</code>, <code class="inline">auPortRef</code> to one AuPort of an <code class="inline">AntennaSubunit</code> under the <code class="inline">AntennaUnit</code> of the branch&rsquo;s <strong>antenna set</strong> — the set for its sector and its radio&rsquo;s technology, set in the <strong>Antenna sets</strong> block above (LTE default: the site AntennaUnit ID; a sector whose NR shares its dual-band RRUs with LTE gets ONE combined LTE/NR set on that same AntennaUnit and AntennaSubunit range, otherwise the NR set takes the next number with its own subunits) — each radio builds through ONE AntennaSubunit of its set — subunits are handed out per radio starting at the set&rsquo;s first AntennaSubunit (default 2, as in the September Create_Branch scripts; the number is the set&rsquo;s own and can be 1 to 8) — a 4-port radio&rsquo;s branches take its subunit&rsquo;s AuPort 1–4, and an 8-port radio&rsquo;s branches take AuPort 1–8 of its single subunit (its two band groups keep their own branch sets per band under that subunit) — each subunit and its AuPorts created before the branches that use them, and every sector&rsquo;s sets are created for each technology ahead of its branches — <code class="inline">dlAttenuation</code> / <code class="inline">dlTrafficDelay</code> / <code class="inline">ulAttenuation</code> / <code class="inline">ulTrafficDelay</code> as 15-value lists filled with the branch&rsquo;s attenuation / delay (defaults 5 / 17), and <code class="inline">rfPortRef</code> to the radio RfPort it works through. That link is written <strong>once</strong>, on the create line itself, in the correct case — Stage 3 emits <strong>no separate follow-up set</strong> for it (an earlier build repeated it per branch under a lowercase <code class="inline">rfportref</code> spelling: redundant, and not accepted where attribute names are case-sensitive). Stage 4 then references it from its own sector&rsquo;s SEF (under <code class="inline">NodeSupport=1</code>) via <code class="inline">rfBranchRef</code>.</p>' + hintClose());
 
   /* ---- SEFs ---- */
   var sefRows = s.sefs.map(function (f) {
