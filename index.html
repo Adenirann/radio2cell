@@ -5663,9 +5663,9 @@ function L(fmt, prefix, path, verb, rest) {
     });
     return ["crn" + (path ? " " + path : "")].concat(attrLines).concat(["end"]).join("\n");
   }
-  /* Moshell's action verb is "act" — the tool's own backup actions
-     emit "act BrmBackupManager=1 createBackup.(...)" in Moshell.
-     Passing the cmedit verb "action" through unchanged leaked
+  /* Moshell's action verb is "act" (the tool's backups are the one
+     exception — they emit Moshell's own "cvmk <name>", see
+     backupActionLine). Passing the cmedit verb "action" through unchanged leaked
      cmedit syntax into Moshell output (the Stage 8 NGS cold
      restart was emitted as "action Equipment=1,... restartUnit..."). */
   if (verb === "action") verb = "act";
@@ -5994,10 +5994,14 @@ function extEnbNameOf(s) { var pl = plmnOf(s); return "auto" + pl.mcc + "_" + pl
    2026-12-10: the short "cmedit action <node> BrmBackupManager=1"
    form does not resolve in ENM) —
      cmedit action SubNetwork=ONRM_ROOT_MO,MeContext=<node>,ManagedElement=<node>,SystemFunctions=1,BrM=1,BrmBackupManager=1 createBackup.(name="<label>")
-   Moshell keeps its short act form, unchanged. */
+   Moshell does NOT use the dot-paren action form at all — the
+   user's verdict (2026-12-10) is Moshell's own backup command:
+     cvmk <label>
+   (Ericsson's integration guidance leads with cvmk; the
+   createBackup.(...) dot-paren form is ENM CLI syntax.) */
 function backupActionLine(fmt, meName, label) {
   if (fmt === "cmedit") return "cmedit action SubNetwork=" + SUBNETWORK_AUTO + ",MeContext=" + meName + ",ManagedElement=" + meName + ",SystemFunctions=1,BrM=1,BrmBackupManager=1 createBackup.(name=\"" + label + "\")";
-  return "act BrmBackupManager=1 createBackup.(name=\"" + label + "\")";
+  return "cvmk " + label;
 }
 
 /* RiLink create shape (the user's confirmed format): everything on
