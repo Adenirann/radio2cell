@@ -6543,17 +6543,20 @@ function genSef(s, inc, fmt, nodeName) {
       /* rfBranchRef per dialect: cmedit takes the bracket list of
          quoted FULL DNs (his AAS add shape); Moshell takes the
          ManagedElement-relative transceiver paths, unquoted and
-         space-joined — the same relative form STL and the
-         transceiverRef sets use everywhere else in Moshell output.
-         Building the quoted full-DN list unconditionally leaked
-         cmedit syntax into the Moshell script. */
+         joined by ";" — the user's semicolon list form, carried on
+         the create line in the same attr=value style as the line's
+         other values (administrativeState). Building the quoted
+         full-DN list unconditionally leaked cmedit syntax into the
+         Moshell script. */
       var tcRefVal;
       if (fmt === "cmedit") {
         var tcRefs = [];
         for (var tci = 1; tci <= transceiverCountOf(radio); tci++) tcRefs.push("\"" + P + "," + transceiverPath(radio.name, tci) + "\"");
         tcRefVal = "[" + tcRefs.join(",") + "]";
       } else {
-        tcRefVal = transceiverRefsFor(s, radio);
+        var tcRefsM = [];
+        for (var tcm = 1; tcm <= transceiverCountOf(radio); tcm++) tcRefsM.push(transceiverPath(radio.name, tcm));
+        tcRefVal = tcRefsM.join(";");
       }
       out.push(L(fmt, P, path, "create", "sectorEquipmentFunctionId=" + sefCellName + ";administrativeState=LOCKED;rfBranchRef=" + tcRefVal));
       out.push(comment(fmt, "  ^ " + f.name + " builds as his AAS SEF: named like its cell (" + sefCellName + "), one line, LOCKED at create, rfBranchRef -> ALL " + transceiverCountOf(radio) + " transceiver(s) of " + radio.name + " (Transceiver=1.." + transceiverCountOf(radio) + ") — this SEF is the link that connects the unit's transceivers to the carrier and cell on it; AIR/AAS SEFs reference transceivers, never branches, unless the radio's \"Use branches\" toggle is on"));
@@ -6706,10 +6709,14 @@ function genCarriers(s, inc, fmt, nodeName) {
       var rxRefs = rxBs.map(function (b) { return branchRfPath(s, b); });
       /* September TXRX_BranchRef shape (BASE-PATTERNS §9), clustered
          per the user's rule: branch refs are NEVER in the carrier
-         create — they are set in ONE set command, rfBranchRxRef
-         FIRST then rfBranchTxRef, as bracket lists whose items are
-         joined with ", " (LTE separator ", " between the two
-         attributes; NR ";"). Same form on LTE SectorCarriers and on
+         create. cmedit sets them in ONE set command, rfBranchRxRef
+         FIRST then rfBranchTxRef, as bracket lists of quoted full
+         DNs (LTE separator ", " between the two attributes; NR ";").
+         Moshell sets them as TWO set lines, one per attribute, in
+         the user's corrected list form — the Stage 4 SEF form:
+         attribute name, a space, then the ManagedElement-relative
+         DNs joined by ";" with NO "=", no brackets, no quotes —
+         Rx first, then Tx. Same split on LTE SectorCarriers and on
          the per-cell NRSectorCarriers. */
       var sepBR = c.rat === "NR" ? ";" : ", ";
       if (fmt === "cmedit") {
@@ -6717,12 +6724,13 @@ function genCarriers(s, inc, fmt, nodeName) {
         var itemsRx = rxRefs.map(function (rp) { return "\"" + refToken(fmt, P, rp) + "\""; }).join(", ");
         out.push(L(fmt, P, path, "set", "rfBranchRxRef=[" + itemsRx + "]" + sepBR + "rfBranchTxRef=[" + itemsTx + "]"));
       } else {
-        out.push(L(fmt, P, path, "set", "rfBranchRxRef=" + rxRefs.join(" ") + sepBR + "rfBranchTxRef=" + txRefs.join(" ")));
+        if (rxRefs.length) out.push(STL(fmt, P, path, "rfBranchRxRef", rxRefs));
+        if (txRefs.length) out.push(STL(fmt, P, path, "rfBranchTxRef", txRefs));
       }
       if (sefBranchSharing(carSefObj) && (carrierHasBranchAssignment(c, "tx") || carrierHasBranchAssignment(c, "rx")))
-        out.push(comment(fmt, "  ^ " + c.name + " works through its OWN assigned RfBranches on shared SEF " + c.sef + " (Branch sharing on, dual-band): rfBranchTxRef = " + txBs.map(function (b) { return b.name; }).join(", ") + " · rfBranchRxRef = " + rxBs.map(function (b) { return b.name; }).join(", ") + " — one set carries both refs (never inline in the create)"));
+        out.push(comment(fmt, "  ^ " + c.name + " works through its OWN assigned RfBranches on shared SEF " + c.sef + " (Branch sharing on, dual-band): rfBranchTxRef = " + txBs.map(function (b) { return b.name; }).join(", ") + " · rfBranchRxRef = " + rxBs.map(function (b) { return b.name; }).join(", ") + " — the branch-ref set(s) carry both refs (never inline in the create)"));
       else
-        out.push(comment(fmt, "  ^ " + c.name + " works through the " + bs.length + " RfBranch(es) selected on " + c.sef + " — one set carries rfBranchRxRef + rfBranchTxRef for the same RfBranches the SEF references in Stage 4 (never inline in the create)"));
+        out.push(comment(fmt, "  ^ " + c.name + " works through the " + bs.length + " RfBranch(es) selected on " + c.sef + " — the branch-ref set(s) carry rfBranchRxRef + rfBranchTxRef for the same RfBranches the SEF references in Stage 4 (never inline in the create)"));
     }
     /* Power + MIMO — written ONCE per carrier. The LTE SectorCarrier
        create line itself carries configuredMaxTxPower together with
