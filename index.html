@@ -5620,20 +5620,34 @@ function L(fmt, prefix, path, verb, rest) {
     return "cmedit " + verb + " " + prefix + (path ? "," + path : "") + (rest ? " " + rest : "");
   }
   if (verb === "create") {
-    /* Moshell shape (BASE-PATTERNS §22 + the user's clustering
-       rule): a Moshell create is a bare "cr <MO>" — NO attributes
-       on the cr line — followed by the create's attributes as set
-       lines, MINUS the identity attribute, which Moshell does not
-       use at all: the cr line's RDN already carries the identity.
-       When the identity was the create's ONLY attribute (the
-       RiPort creates), no set line follows the cr at all. The
-       attributes themselves follow the Moshell set-line breakdown
-       above: ONE set line per attribute (moshellSetLines), never
-       several attributes on one set line. */
-    var lines = ["cr" + (path ? " " + path : "")];
+    /* Moshell shape (the user's AMOS create standard, 2026-12-10 —
+       the same rules he set for the converter's AMOS output): a
+       create that carries attributes renders as a CRN BLOCK —
+       "crn <MO>" alone on the first line (AMOS crn takes ONLY the
+       MO path on its line), each attribute on its OWN line
+       underneath in Moshell form (attribute name, a space, then
+       the value: bare comma lists for scalar arrays with NO
+       square brackets, semicolon form for multi-valued refs,
+       bare struct members), then a line "end" to execute the
+       creation. The identity (naming *Id) attribute NEVER appears
+       inside the block — the crn line's RDN already carries it,
+       and AMOS rejects it there — so it is stripped first, as
+       before. When nothing remains after the strip (the RiPort /
+       AntennaUnitGroup / AntennaUnit / AntennaSubunit / AuPort
+       creates, whose only attribute was the identity), the create
+       is a plain "cr <MO>" — no block, no end. The block's
+       attribute lines are the Moshell set-line breakdown
+       (moshellSetLines) with the "set <path> " prefix removed, so
+       a block line and a set line can never drift apart in value
+       form. Set lines themselves are unchanged: lock-state sets
+       stay single-line sets after the creates, as settled. */
     var setRest = stripIdentityAttr(rest, path);
-    if (setRest) lines = lines.concat(moshellSetLines(path, setRest));
-    return lines.join("\n");
+    if (!setRest) return "cr" + (path ? " " + path : "");
+    var setPrefix = "set " + path + " ";
+    var attrLines = moshellSetLines(path, setRest).map(function (ln) {
+      return ln.indexOf(setPrefix) === 0 ? ln.slice(setPrefix.length) : ln;
+    });
+    return ["crn" + (path ? " " + path : "")].concat(attrLines).concat(["end"]).join("\n");
   }
   /* Moshell's action verb is "act" — the tool's own backup actions
      emit "act BrmBackupManager=1 createBackup.(...)" in Moshell.
@@ -7932,8 +7946,9 @@ function genStage(s, key, fmt, nodeName) {
    comment line the stage builders emit is dropped, blank runs
    collapse to a single blank line, exactly one title comment is
    prepended — and each entry is split into its individual lines
-   (a Moshell create packs its cr + set pair in one entry; they are
-   two commands and land on two straight lines of their own), with
+   (a Moshell create packs its whole crn block — crn line, one
+   attribute per line, end — in one entry; the block's lines land
+   as straight lines of their own), with
    carriage returns and trailing whitespace stripped, so what
    reaches the file is one command per line, straight, always.
    In both dialects "#" only ever starts a comment. */
