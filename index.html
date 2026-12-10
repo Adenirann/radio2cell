@@ -5502,14 +5502,32 @@ function moshellSetValue(val) {
     var allParenStructs = entries.length > 0 && entries.every(function (e) { return e.length >= 2 && e.charAt(0) === "(" && e.charAt(e.length - 1) === ")"; });
     if (allParenStructs) return entries.map(function (e) { return e.slice(1, -1); }).join(";");
     var allBraceStructs = entries.length > 0 && entries.every(function (e) { return e.length >= 2 && e.charAt(0) === "{" && e.charAt(e.length - 1) === "}"; });
-    if (allBraceStructs) return entries.join(";");
+    if (allBraceStructs) return entries.map(function (e) { return e.slice(1, -1); }).join(";");
     return val.slice(1, -1);
   }
+  /* Single struct values in Moshell are bare member lists — no
+     parentheses, no braces (Stage 8 minQualityLevel /
+     timeHoldoverAlarmConfig / adminQualityLevel, Stage 9
+     gNodeBPlmnId, pLMNId). */
+  if (val.length > 1 && ((val.charAt(0) === "(" && val.charAt(val.length - 1) === ")") || (val.charAt(0) === "{" && val.charAt(val.length - 1) === "}"))) return val.slice(1, -1);
   return val;
 }
 function moshellSetLines(path, rest) {
   var segs = splitMoshellAttrs(rest);
-  if (segs.length <= 1) return ["set " + path + " " + rest];
+  if (segs.length <= 1) {
+    /* A lone attribute still takes the SPACE form — Moshell reads
+       "attr=value" as the attribute NAME and the set fails (field
+       review 2026-12-10: XMU/RRU administrativeState, crsGain,
+       featureState --force, multipleGnssWanted, and every
+       one-attribute relation set). Split at the FIRST "=" only:
+       a value that is a DN keeps its own "="s. A rest that
+       already has a space before its first "=" (the STL
+       space-form lists) or no "=" at all passes untouched. */
+    var sp1 = rest.indexOf(" ");
+    var eq1 = rest.indexOf("=");
+    if (eq1 <= 0 || (sp1 >= 0 && sp1 < eq1)) return ["set " + path + " " + rest];
+    return ["set " + path + " " + rest.slice(0, eq1) + " " + moshellSetValue(rest.slice(eq1 + 1))];
+  }
   return segs.map(function (seg) {
     seg = trim(seg);
     var eq = seg.indexOf("=");
@@ -5648,6 +5666,10 @@ function genEquipment(s, inc, fmt, nodeName) {
       out.push(comment(fmt, "  ^ BBU " + b.name + (b.type ? " (" + b.type + ")" : "") + " is NOT created — its Create tick is off in the BBU table: the unit already exists on node " + meContextOfBbu(s, b.name) + ", so no FieldReplaceableUnit / RiPort creates are emitted for it; its radios build below and every later stage references it as-is"));
       out.push("");
     } else {
+    /* Cabinet=1 — the BBU create below points its positionRef at
+       Equipment=1,Cabinet=1, so the Cabinet must be created first
+       (field review 2026-12-10: the create was missing entirely). */
+    out.push(L(fmt, P, "Equipment=1,Cabinet=1", "create", "cabinetId=" + ciliQ(fmt, "1")));
     /* ONE create carrying the BBU FRU's attributes together
        (clustered): id, type, positionRef. */
     out.push(L(fmt, P, path, "create", "fieldReplaceableUnitId=" + ciliQ(fmt, bbuFru) + ", fieldReplaceableUnitType=" + (b.tech === "NR" ? "BASEBAND_NR" : "BASEBAND") + ", positionRef=" + (fmt === "cmedit" ? P + "," : "") + "Equipment=1,Cabinet=1"));
@@ -5674,6 +5696,12 @@ function genEquipment(s, inc, fmt, nodeName) {
       out.push(L(fmt, P, path + ",RiPort=" + ltr, "create", "RiPortId=" + ciliQ(fmt, ltr)));
     });
     if (bbuRiLetters.length) out.push(comment(fmt, "  ^ BBU Ri ports on " + b.name + ": " + bbuRiLetters.join(", ") + (typeLetters.length ? " — the full " + b.type + " set (" + typeLetters.length + " Ri ports, " + typeLetters[0] + "–" + typeLetters[typeLetters.length - 1] + ") builds from the picked type" : "")));
+    /* SyncPort=1 on this BBU — Stage 8's TimeSyncIO and
+       RadioEquipmentClockReference point their encapsulation at
+       this BBU's SyncPort, so it is created here (field review
+       2026-12-10). Only when this node's sync source is GNSS —
+       the only case Stage 8 references the SyncPort. */
+    if (syncSourceOfBbu(s, b) === "GNSS") out.push(L(fmt, P, path + ",SyncPort=1", "create", "syncPortId=" + ciliQ(fmt, "1")));
     out.push("");
     }
     }
@@ -6860,6 +6888,7 @@ function genCarriers(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "============================================================"));
   var carList = orderedCarriers(s, nodeName ? inc.carriers.filter(function (c) { return homeBbuOfCarrier(s, c) === nodeName; }) : inc.carriers);
   var nrBackupDone = false;
+  var funcDone = {};
   carList.forEach(function (c) {
     var P = cmPrefixForCarrier(s, c);
     var sefOk = !!byName(s.sefs, c.sef);
@@ -6956,6 +6985,11 @@ function genCarriers(s, inc, fmt, nodeName) {
         ",noOfTxAntennas=" + ciliQ(fmt, mimoTx) +
         ",prsEnabled=" + ciliQ(fmt, "true") +
         (sefOk ? ",sectorFunctionRef=" + (fmt === "cmedit" ? "\"" + P + "," + sefPathForSite(s, effSefName) + "\"" : sefPathForSite(s, effSefName)) : "");
+      /* The ENodeBFunction itself must exist before its first
+         SectorCarrier — created once per node (field review
+         2026-12-10: the top-level function creates were missing). */
+      var fpL = carrierFuncPath(s, c);
+      if (!funcDone[P + "|" + fpL]) { funcDone[P + "|" + fpL] = true; out.push(L(fmt, P, fpL, "create", "eNodeBFunctionId=" + ciliQ(fmt, fpL.split("=")[1]))); }
       out.push(L(fmt, P, p1, "create", scCreate));
       emitBranchRefs(p1);
       if (sefOk && carrierViaTransceivers(s, c)) { var tcRadio1 = radioOfCarrier(s, c); out.push(ST(fmt, P, p1, "transceiverRef=" + transceiverRefsFor(s, tcRadio1))); out.push(comment(fmt, "  ^ AIR/AAS carrier: the chain link to its SEF is set above as for any carrier; the RF build runs through the transceivers of " + radioTypeOf(tcRadio1) + " radio " + tcRadio1.name + " (its SEF references those transceivers, Stage 4) — no branchRef path (branches mode off)")); }
@@ -6975,6 +7009,11 @@ function genCarriers(s, inc, fmt, nodeName) {
          branches, go in one clustered Rx/Tx set as on LTE — never inline. */
       var nrCellsOnCar = inc.cells.filter(function (cc) { return cc.carrier === c.name; });
       var nrNames = nrCellsOnCar.length ? nrCellsOnCar.map(function (cc) { return cc.name; }).sort(naturalCmp) : [c.name];
+      /* The GNBDUFunction itself must exist before its first
+         NRSectorCarrier — created once per node (field review
+         2026-12-10). */
+      var fpN = carrierFuncPath(s, c);
+      if (!funcDone[P + "|" + fpN]) { funcDone[P + "|" + fpN] = true; out.push(L(fmt, P, fpN, "create", "gNBDUFunctionId=" + ciliQ(fmt, fpN.split("=")[1]))); }
       if (!nrBackupDone) {
         nrBackupDone = true;
         out.push(backupActionLine(fmt, meContextOfBbu(s, homeBbu), "PRE_" + safeName(s.name)));
@@ -7145,6 +7184,9 @@ function genCells(s, inc, fmt, nodeName, ratOnly) {
       out.push(L(fmt, P, p, "create", cellAttrs));
       out.push(comment(fmt, "  PCI " + pci + " = group " + Math.floor(pci / 3) + " / subCellId " + (pci % 3) + "  (mod3=" + (pci % 3) + ", mod6=" + (pci % 6) + ", mod30=" + (pci % 30) + ") · cellId=" + cellId + " · rachRootSequence=" + rach + " · earfcnul=" + (earfcnDl + 18000) + " (earfcndl + 18000)"));
       if (carSefOk && carrierViaTransceivers(s, car)) { var tcRadioC1 = radioOfCarrier(s, car); out.push(ST(fmt, P, p, "transceiverRef=" + transceiverRefsFor(s, tcRadioC1))); out.push(comment(fmt, "  ^ AIR/AAS cell: the RF build runs through the transceivers of " + radioTypeOf(tcRadioC1) + " radio " + tcRadioC1.name + " — no branchRef path (branches mode off)")); }
+      /* UeMeasControl=1 must exist before its ReportConfig children
+         (field review 2026-12-10: the parent create was missing). */
+      out.push(L(fmt, P, p + ",UeMeasControl=1", "create", "ueMeasControlId=" + ciliQ(fmt, "1")));
       out.push(L(fmt, P, p + ",UeMeasControl=1,ReportConfigEUtraIntraFreqPm=1", "create", ciliPmAttrs(fmt, PM_INTRA_ATTRS)));
       out.push(L(fmt, P, p + ",UeMeasControl=1,ReportConfigEUtraInterFreqPm=1", "create", ciliPmAttrs(fmt, PM_INTER_ATTRS)));
       out.push(ST(fmt, P, p, "crsGain=" + (trim(c.crsGain || "") || "300")));
@@ -7251,6 +7293,17 @@ function genNrCellBlock(s, fmt, nrCells) {
       out.push(comment(fmt, "  ^ AIR/AAS NR cell: transceiverRef connects " + c.name + " directly to ALL " + transceiverCountOf(tcRadioCell) + " transceiver(s) of " + radioTypeOf(tcRadioCell) + " radio " + tcRadioCell.name + " — the transceivers are connected to the cell, through the carrier and the SEF as well (Stages 4–5)"));
     }
   });
+  /* The GNBCUCPFunction itself must exist before its NRCellCU
+     children (and before the ANR functions and profiles below) —
+     created once per node (field review 2026-12-10). */
+  var cuFuncDone = {};
+  nrCells.forEach(function (c) {
+    var car = carrierOf(s, c); if (!car) return;
+    var P = cmPrefixForCarrier(s, car), cuFp = cuFuncPath(s, car);
+    if (cuFuncDone[P + "|" + cuFp]) return;
+    cuFuncDone[P + "|" + cuFp] = true;
+    out.push(L(fmt, P, cuFp, "create", "gNBCUCPFunctionId=" + ciliQ(fmt, cuFp.split("=")[1])));
+  });
   nrCells.forEach(function (c) {
     var car = carrierOf(s, c);
     out.push(L(fmt, cmPrefixForCarrier(s, car), cuCellPathOf(s, c), "create", "nRCellCUId=" + c.name + ";cellLocalId=" + nrCellLocalIdOf(s, c) + ";transmitSib2=false;transmitSib4=false;transmitSib5=false"));
@@ -7290,6 +7343,22 @@ function genNrCellBlock(s, fmt, nrCells) {
     ["Mcfb=1,McfbCellProfile=", "McfbCellProfileId"],
     ["IntraFreqMC=1,IntraFreqMCCellProfile=", "IntraFreqMCCellProfileId"]
   ];
+  /* The profile parents must exist before their *Profile children
+     (field review 2026-12-10): UeMC=1, TrafficSteering=1, Mcpc=1,
+     Mcfb=1 and IntraFreqMC=1 under each node's GNBCUCPFunction,
+     created once per node. */
+  var profParentDone = {};
+  nrCells.forEach(function (c) {
+    var car = carrierOf(s, c); if (!car) return;
+    var P = cmPrefixForCarrier(s, car), cuFp = cuFuncPath(s, car);
+    if (profParentDone[P + "|" + cuFp]) return;
+    profParentDone[P + "|" + cuFp] = true;
+    out.push(L(fmt, P, cuFp + ",UeMC=1", "create", "ueMCId=" + ciliQ(fmt, "1")));
+    out.push(L(fmt, P, cuFp + ",TrafficSteering=1", "create", "trafficSteeringId=" + ciliQ(fmt, "1")));
+    out.push(L(fmt, P, cuFp + ",Mcpc=1", "create", "mcpcId=" + ciliQ(fmt, "1")));
+    out.push(L(fmt, P, cuFp + ",Mcfb=1", "create", "mcfbId=" + ciliQ(fmt, "1")));
+    out.push(L(fmt, P, cuFp + ",IntraFreqMC=1", "create", "intraFreqMCId=" + ciliQ(fmt, "1")));
+  });
   PROFILES.forEach(function (pr) {
     nrCells.forEach(function (c) {
       var car = carrierOf(s, c);
@@ -7506,10 +7575,18 @@ function genRelations(s, inc, fmt, nodeName) {
      DN) and eUtranCellRelationId. NR relations keep the CU-level
      NRCellRelation shape below. */
   var freqRelDone = {};
+  var eutraNetDone = {};
   function lteFreqRelation(P, srcCell, srcCar, earfcn) {
     var key = srcCell.name + "|" + earfcn;
     if (freqRelDone[key]) return;
     freqRelDone[key] = true;
+    /* EUtraNetwork=1 and this EUtranFrequency must exist before
+       the EUtranFreqRelation references them (field review
+       2026-12-10) — created once per node / per frequency. */
+    var netP = carrierFuncPath(s, srcCar) + ",EUtraNetwork=1";
+    if (!eutraNetDone[P + "|" + netP]) { eutraNetDone[P + "|" + netP] = true; out.push(L(fmt, P, netP, "create", "eUtraNetworkId=" + ciliQ(fmt, "1"))); }
+    var freqP = netP + ",EUtranFrequency=" + earfcn;
+    if (!eutraNetDone[P + "|" + freqP]) { eutraNetDone[P + "|" + freqP] = true; out.push(L(fmt, P, freqP, "create", "eUtranFrequencyId=" + ciliQ(fmt, earfcn))); }
     var fp = cellPathOf(s, srcCell) + ",EUtranFreqRelation=" + earfcn;
     var srcCar0 = carrierOf(s, srcCell);
     var pri = String(earfcn) === String(srcCar0 ? srcCar0.arfcn : "") ? "1" : "3";
@@ -7533,8 +7610,14 @@ function genRelations(s, inc, fmt, nodeName) {
      ExternalENodeBFunction=auto<mcc>_<mnc>_<len>_<enbId> +
      ExternalEUtranCell per LTE cell (created once each). */
   var extGnbDone = {}, extEnbDone = {}, extLteCellDone = {};
+  var guNetDone = {}, guSyncDone = {}, extGuCellDone = {}, guFreqRelDone = {};
+  var cuEutraNetDone = {};
   function guRelation(P, srcCell, tgtCell, tgtCar) {
     var srcCar = carrierOf(s, srcCell);
+    /* GUtraNetwork=1 must exist before the ExternalGNodeBFunction
+       under it (field review 2026-12-10) — once per node. */
+    var guNetP = carrierFuncPath(s, srcCar) + ",GUtraNetwork=1";
+    if (!guNetDone[P + "|" + guNetP]) { guNetDone[P + "|" + guNetP] = true; out.push(L(fmt, P, guNetP, "create", "gUtraNetworkId=" + ciliQ(fmt, "1"))); }
     var tgtNode = meContextOfBbu(s, homeBbuOfCarrier(s, tgtCar));
     var key = "gnb|" + tgtNode + "|" + P;
     if (!extGnbDone[key]) {
@@ -7546,6 +7629,26 @@ function genRelations(s, inc, fmt, nodeName) {
       out.push(comment(fmt, "  ^ ExternalGNodeBFunction for the NR node " + tgtNode + " (gNB ID " + gnbIdOf(s) + " — Site settings; TermPointToGNB is not emitted: it needs the gNB IP from the transport design)"));
     }
     var guId = guFreqRelIdOf(tgtCar);
+    /* The GUtranSyncSignalFrequency the freq relation points at,
+       and the ExternalGUtranCell the cell relation points at,
+       must exist first (field review 2026-12-10). */
+    var syncP = guNetP + ",GUtranSyncSignalFrequency=" + tgtCar.arfcn;
+    if (!guSyncDone[P + "|" + syncP]) { guSyncDone[P + "|" + syncP] = true; out.push(L(fmt, P, syncP, "create", "gUtranSyncSignalFrequencyId=" + ciliQ(fmt, tgtCar.arfcn))); }
+    var extCellId = extGuCellIdOf(s, tgtCell);
+    if (!extGuCellDone[P + "|" + extCellId]) {
+      extGuCellDone[P + "|" + extCellId] = true;
+      var xgp = guNetP + ",ExternalGNodeBFunction=" + tgtNode + ",ExternalGUtranCell=" + extCellId;
+      var gsplit = pciSplit(tgtCell.pci);
+      out.push(L(fmt, P, xgp, "create", "ExternalGUtranCellId=" + ciliQ(fmt, extCellId) + ",localCellId=" + ciliQ(fmt, nrCellLocalIdOf(s, tgtCell)) + (gsplit ? ",physicalLayerCellIdGroup=" + ciliQ(fmt, gsplit.nid1) + ",physicalLayerSubCellId=" + ciliQ(fmt, gsplit.nid2) : "")));
+    }
+    /* The parent GUtranFreqRelation itself must exist before the
+       GUtranCellRelation under it (field review 2026-12-10). */
+    if (!guFreqRelDone[P + "|" + srcCell.name + "|" + guId]) {
+      guFreqRelDone[P + "|" + srcCell.name + "|" + guId] = true;
+      var frp = cellPathOf(s, srcCell) + ",GUtranFreqRelation=" + guId;
+      if (fmt === "cmedit") out.push(L(fmt, P, frp, "create", "gUtranFreqRelationId=" + ciliQ(fmt, guId) + ",gUtranSyncSignalFrequencyRef=" + ciliQ(fmt, P + "," + syncP)));
+      else out.push(L(fmt, P, frp, "create", "gUtranFreqRelationId=" + guId + ",gUtranSyncSignalFrequencyRef=" + syncP));
+    }
     var rp = cellPathOf(s, srcCell) + ",GUtranFreqRelation=" + guId + ",GUtranCellRelation=" + tgtCell.name;
     var ref = carrierFuncPath(s, srcCar) + ",GUtraNetwork=1,ExternalGNodeBFunction=" + tgtNode + ",ExternalGUtranCell=" + extGuCellIdOf(s, tgtCell);
     if (fmt === "cmedit") out.push(L(fmt, P, rp, "create", "GUtranCellRelationId=" + ciliQ(fmt, tgtCell.name) + ",essEnabled=" + ciliQ(fmt, "false") + ",isRemoveAllowed=" + ciliQ(fmt, "false") + ",neighborCellRef=" + ciliQ(fmt, P + "," + ref)));
@@ -7557,6 +7660,11 @@ function genRelations(s, inc, fmt, nodeName) {
     var key = "enb|" + P;
     if (!extEnbDone[key]) {
       extEnbDone[key] = true;
+      /* GNBCUCPFunction's EUtraNetwork=1 must exist before the
+         ExternalENodeBFunction under it (field review 2026-12-10)
+         — once per node. */
+      var cuNetP = cuFuncPath(s, srcCar) + ",EUtraNetwork=1";
+      if (!cuEutraNetDone[P + "|" + cuNetP]) { cuEutraNetDone[P + "|" + cuNetP] = true; out.push(L(fmt, P, cuNetP, "create", "eUtraNetworkId=" + ciliQ(fmt, "1"))); }
       var ep = cuFuncPath(s, srcCar) + ",EUtraNetwork=1,ExternalENodeBFunction=" + extName;
       var pl = plmnOf(s);
       if (fmt === "cmedit") out.push(L(fmt, P, ep, "create", "ExternalENodeBFunctionId=" + ciliQ(fmt, extName) + ",eNodeBId=" + enbIdOf(s) + ",isRemoveAllowed=" + ciliQ(fmt, "false") + ",pLMNId={mcc=" + pl.mcc + ",mnc=" + pl.mnc + "}"));
