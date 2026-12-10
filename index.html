@@ -1044,6 +1044,9 @@
       .bulk-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
       .bulk-list li:last-child { border-bottom: 0; }
       footer.page { margin-top: 22px; font-size: 12.5px; color: var(--ink-2); }
+      .copyright-footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 1.55; color: var(--ink-2); }
+      .copyright-footer p { margin: 0 0 6px; }
+      .copyright-footer p:last-child { margin-bottom: 0; }
       code.inline { font-family: var(--mono); font-size: .92em; background: var(--surface-2); padding: 0 4px; border-radius: 3px; }
     </style>
   </head>
@@ -1200,6 +1203,12 @@
 
       <footer class="page">
         Before you run: <button type="button" class="hint-toggle" data-hint="page-note" aria-expanded="false">Hint</button><span class="hint-panel" data-hint-panel="page-note" hidden>Generated scripts are build templates in Ericsson MO structure — review every value against your site design and node software release before running on a live node. The tool needs only one node identity from you: <code class="inline">$nodename</code>, your node name (Site settings). Every generated DN is prefixed <code class="inline">SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename</code> — <code class="inline">SubNetwork=ONRM_ROOT_MO</code> is fixed and automatic, and your $nodename fills MeContext and ManagedElement. There is no separate SubNetwork entry anywhere.</span>
+      </footer>
+
+      <footer class="copyright-footer">
+        <p>© 2026 Adeniran Adekoya. All rights reserved.</p>
+        <p>This tool is the intellectual property of Adeniran Adekoya. No part of it — its design, code, text, graphics or output — may be copied, reproduced, redistributed, resold, reverse-engineered, or used to create derivative works without prior written permission from the author. Unauthorised use violates applicable copyright law and will be pursued.</p>
+        <p>Contact: adekoyaxadeniran@gmail.com</p>
       </footer>
     </div>
 
