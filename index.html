@@ -5548,7 +5548,20 @@ function splitTopLevelCommas(inner) {
    that hold one (riLinkRef, syncRiPortCandidate) emit the
    semicolon-joined DNs at the source instead. Unbracketed values
    pass through as written. */
-function moshellSetValue(val) {
+/* Moshell scalar quoting (field review 2026-12-10): integer and
+   boolean values are NEVER quoted in Moshell — a quoted "160000"
+   or "true" fails strict MOM type parsing. Whatever the source
+   (a ciliQ-shaped value, a user-typed design field), a quote pair
+   whose content is purely numeric or true/false loses its quotes
+   here, at the single Moshell value choke point, which every
+   Moshell set line and every crn block attribute line passes
+   through. Genuine string values (names, labels, DN text, the
+   backup action's name argument) keep their quotes — their
+   content is never purely numeric/boolean. */
+function moshellBareScalars(v) {
+  return v.replace(/"(-?\d+(?:\.\d+)?|true|false)"/g, "$1");
+}
+function moshellSetValueRaw(val) {
   val = trim(val);
   if (val.length >= 2 && val.charAt(0) === "[" && val.charAt(val.length - 1) === "]") {
     var entries = splitTopLevelCommas(val.slice(1, -1)).map(function (e) { return trim(e); });
@@ -5582,6 +5595,7 @@ function moshellSetValue(val) {
   if (val.length > 1 && ((val.charAt(0) === "(" && val.charAt(val.length - 1) === ")") || (val.charAt(0) === "{" && val.charAt(val.length - 1) === "}"))) return val.slice(1, -1);
   return val;
 }
+function moshellSetValue(val) { return moshellBareScalars(moshellSetValueRaw(val)); }
 function moshellSetLines(path, rest) {
   var segs = splitMoshellAttrs(rest);
   if (segs.length <= 1) {
@@ -6962,8 +6976,8 @@ function genCarriers(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "STAGE 5 — CARRIERS (multiple carriers may share one SectorEquipmentFunction)"));
   out.push(comment(fmt, "Chain link 2 of SEF -> carrier -> cell: each carrier references the SEF selected on it,"));
   out.push(comment(fmt, "and a branch-built carrier also lists the RfBranches selected on its SEF — the same set"));
-  out.push(comment(fmt, "Stage 4 writes as the SEF's rfBranchRef — as separate rfBranchRxRef then rfBranchTxRef"));
-  out.push(comment(fmt, "sets (September TXRX_BranchRef; branch refs are never inline in a carrier create)."));
+  out.push(comment(fmt, "Stage 4 writes as the SEF's rfBranchRef — cmedit sets rfBranchRxRef then rfBranchTxRef"));
+  out.push(comment(fmt, "in one set command (September TXRX_BranchRef; never inline in a cmedit carrier create); Moshell carries both refs INSIDE the carrier's crn block (clean template, field review 2026-12-10)."));
   out.push(comment(fmt, "LTE carriers are numbered on their home BBU among LTE carriers only, band by band"));
   out.push(comment(fmt, "(SectorCarrier=<n>, SectorCarrierId=<n>: 700 = 1/2/3, 1900 = 4/5/6, 2100 = 7/8/9);"));
   out.push(comment(fmt, "NR carriers carry their own numbering on their home BBU among NR carriers only, band by band"));
@@ -7018,8 +7032,8 @@ function genCarriers(s, inc, fmt, nodeName) {
        NRSectorCarriers. A transceiver-built carrier (AIR/AAS with branches
        mode off) has no branches to list; it references the radio's
        transceivers instead (emitted with its SEF link below). */
-    function emitBranchRefs(path) {
-      if (!sefOk || carrierViaTransceivers(s, c)) return;
+    function resolveBranchRefs() {
+      if (!sefOk || carrierViaTransceivers(s, c)) return { txRefs: [], rxRefs: [], bs: [], sharedNote: false, txNames: [], rxNames: [] };
       var incIds = {};
       (inc.branches || []).forEach(function (b) { incIds[b.id] = true; });
       var sortBs = function (list) {
@@ -7040,34 +7054,32 @@ function genCarriers(s, inc, fmt, nodeName) {
       var txBs = sortBs(carrierBranchRefs(s, c, "tx"));
       var rxBs = sortBs(carrierBranchRefs(s, c, "rx"));
       var bs = txBs.length >= rxBs.length ? txBs : rxBs;
-      if (!txBs.length && !rxBs.length) { out.push(comment(fmt, "  !! " + c.name + ": its SEF " + c.sef + " has no branches in this build — no branch refs generated (see design check)")); return; }
+      if (!txBs.length && !rxBs.length) { out.push(comment(fmt, "  !! " + c.name + ": its SEF " + c.sef + " has no branches in this build — no branch refs generated (see design check)")); return { txRefs: [], rxRefs: [], bs: [], sharedNote: false, txNames: [], rxNames: [] }; }
       var txRefs = txBs.map(function (b) { return branchRfPath(s, b); });
       var rxRefs = rxBs.map(function (b) { return branchRfPath(s, b); });
-      /* September TXRX_BranchRef shape (BASE-PATTERNS §9), clustered
-         per the user's rule: branch refs are NEVER in the carrier
-         create. cmedit sets them in ONE set command, rfBranchRxRef
-         FIRST then rfBranchTxRef, as bracket lists of quoted full
-         DNs (the two attributes spaceless-comma joined by the
-         cmedit normaliser, whatever separator the source used).
-         Moshell sets them as TWO set lines, one per attribute, in
-         the user's corrected list form — the Stage 4 SEF form:
-         attribute name, a space, then the ManagedElement-relative
-         DNs joined by ";" with NO "=", no brackets, no quotes —
-         Rx first, then Tx. Same split on LTE SectorCarriers and on
-         the per-cell NRSectorCarriers. */
-      var sepBR = c.rat === "NR" ? ";" : ", ";
+      /* September TXRX_BranchRef shape (BASE-PATTERNS §9): cmedit
+         sets them in ONE set command, never inline in the create;
+         Moshell carries them INSIDE the carrier's crn block as
+         attribute lines (the user's clean template, field review
+         2026-12-10). Resolution lives here; emission in
+         emitBranchRefs below. */
+      return { txRefs: txRefs, rxRefs: rxRefs, bs: bs, sharedNote: (sefBranchSharing(carSefObj) && (carrierHasBranchAssignment(c, "tx") || carrierHasBranchAssignment(c, "rx"))), txNames: txBs.map(function (b) { return b.name; }), rxNames: rxBs.map(function (b) { return b.name; }) };
+    }
+    function emitBranchRefs(path, br, inlineMoshell) {
+      if (!br || (!br.txRefs.length && !br.rxRefs.length)) return;
       if (fmt === "cmedit") {
-        var itemsTx = txRefs.map(function (rp) { return "\"" + refToken(fmt, P, rp) + "\""; }).join(", ");
-        var itemsRx = rxRefs.map(function (rp) { return "\"" + refToken(fmt, P, rp) + "\""; }).join(", ");
-        out.push(L(fmt, P, path, "set", "rfBranchRxRef=[" + itemsRx + "]" + sepBR + "rfBranchTxRef=[" + itemsTx + "]"));
-      } else {
-        if (rxRefs.length) out.push(STL(fmt, P, path, "rfBranchRxRef", rxRefs));
-        if (txRefs.length) out.push(STL(fmt, P, path, "rfBranchTxRef", txRefs));
+        var sepBR2 = c.rat === "NR" ? ";" : ", ";
+        var itemsTx = br.txRefs.map(function (rp) { return "\"" + refToken(fmt, P, rp) + "\""; }).join(", ");
+        var itemsRx = br.rxRefs.map(function (rp) { return "\"" + refToken(fmt, P, rp) + "\""; }).join(", ");
+        out.push(L(fmt, P, path, "set", "rfBranchRxRef=[" + itemsRx + "]" + sepBR2 + "rfBranchTxRef=[" + itemsTx + "]"));
+      } else if (!inlineMoshell) {
+        if (br.rxRefs.length) out.push(STL(fmt, P, path, "rfBranchRxRef", br.rxRefs));
+        if (br.txRefs.length) out.push(STL(fmt, P, path, "rfBranchTxRef", br.txRefs));
       }
-      if (sefBranchSharing(carSefObj) && (carrierHasBranchAssignment(c, "tx") || carrierHasBranchAssignment(c, "rx")))
-        out.push(comment(fmt, "  ^ " + c.name + " works through its OWN assigned RfBranches on shared SEF " + c.sef + " (Branch sharing on, dual-band): rfBranchTxRef = " + txBs.map(function (b) { return b.name; }).join(", ") + " · rfBranchRxRef = " + rxBs.map(function (b) { return b.name; }).join(", ") + " — the branch-ref set(s) carry both refs (never inline in the create)"));
+      if (br.sharedNote)
+        out.push(comment(fmt, "  ^ " + c.name + " works through its OWN assigned RfBranches on shared SEF " + c.sef + " (Branch sharing on, dual-band): rfBranchTxRef = " + br.txNames.join(", ") + " · rfBranchRxRef = " + br.rxNames.join(", ") + (fmt === "cmedit" ? " — the branch-ref set(s) carry both refs (never inline in the create)" : " — both refs ride inside the carrier's crn block above")));
       else
-        out.push(comment(fmt, "  ^ " + c.name + " works through the " + bs.length + " RfBranch(es) selected on " + c.sef + " — the branch-ref set(s) carry rfBranchRxRef + rfBranchTxRef for the same RfBranches the SEF references in Stage 4 (never inline in the create)"));
+        out.push(comment(fmt, "  ^ " + c.name + " works through the " + br.bs.length + " RfBranch(es) selected on " + c.sef + " — " + (fmt === "cmedit" ? "the branch-ref set(s) carry rfBranchRxRef + rfBranchTxRef for the same RfBranches the SEF references in Stage 4 (never inline in the create)" : "rfBranchRxRef + rfBranchTxRef ride inside the carrier's crn block above, over the same RfBranches the SEF references in Stage 4")));
     }
     /* Power + MIMO — written ONCE per carrier. The LTE SectorCarrier
        create line itself carries configuredMaxTxPower together with
@@ -7081,6 +7093,7 @@ function genCarriers(s, inc, fmt, nodeName) {
        either. */
     var mimoParts = String(effectiveCarrierMimo(c, s)).match(/(\d+)\s*x\s*(\d+)/i);
     var mimoTx = mimoParts ? mimoParts[1] : "4", mimoRx = mimoParts ? mimoParts[2] : "4";
+    var brRefs = resolveBranchRefs();
     if (c.rat === "LTE") {
       var p1 = carrierPathOf(s, c);
       /* CILI create shape: the SectorCarrier create line itself
@@ -7092,6 +7105,7 @@ function genCarriers(s, inc, fmt, nodeName) {
         ",noOfRxAntennas=" + ciliQ(fmt, mimoRx) +
         ",noOfTxAntennas=" + ciliQ(fmt, mimoTx) +
         ",prsEnabled=" + ciliQ(fmt, "true") +
+        (fmt === "moshell" && brRefs.txRefs.length ? ",rfBranchRxRef=" + brRefs.rxRefs.join(";") + ",rfBranchTxRef=" + brRefs.txRefs.join(";") : "") +
         (sefOk ? ",sectorFunctionRef=" + (fmt === "cmedit" ? "\"" + P + "," + sefPathForSite(s, effSefName) + "\"" : sefPathForSite(s, effSefName)) : "");
       /* The ENodeBFunction itself must exist before its first
          SectorCarrier — created once per node (field review
@@ -7099,7 +7113,7 @@ function genCarriers(s, inc, fmt, nodeName) {
       var fpL = carrierFuncPath(s, c);
       if (!funcDone[P + "|" + fpL]) { funcDone[P + "|" + fpL] = true; out.push(L(fmt, P, fpL, "create", "eNodeBFunctionId=" + ciliQ(fmt, fpL.split("=")[1]))); }
       out.push(L(fmt, P, p1, "create", scCreate));
-      emitBranchRefs(p1);
+      emitBranchRefs(p1, brRefs, fmt === "moshell");
       if (sefOk && carrierViaTransceivers(s, c)) { var tcRadio1 = radioOfCarrier(s, c); out.push(ST(fmt, P, p1, "transceiverRef=" + transceiverRefsFor(s, tcRadio1))); out.push(comment(fmt, "  ^ AIR/AAS carrier: the chain link to its SEF is set above as for any carrier; the RF build runs through the transceivers of " + radioTypeOf(tcRadio1) + " radio " + tcRadio1.name + " (its SEF references those transceivers, Stage 4) — no branchRef path (branches mode off)")); }
       /* No follow-up power/MIMO set: the create line above already
          carries configuredMaxTxPower, noOfRxAntennas and
@@ -7114,7 +7128,8 @@ function genCarriers(s, inc, fmt, nodeName) {
          CommonBeamforming=1 under each. A PRE BrmBackupManager
          backup opens the NR build on this node (POST closes it in
          Stage 7). Branch refs, when the carrier builds through
-         branches, go in one clustered Rx/Tx set as on LTE — never inline. */
+         branches: cmedit sets them in one clustered Rx/Tx set,
+         never inline; Moshell carries them inside the crn block. */
       var nrCellsOnCar = inc.cells.filter(function (cc) { return cc.carrier === c.name; });
       var nrNames = nrCellsOnCar.length ? nrCellsOnCar.map(function (cc) { return cc.name; }).sort(naturalCmp) : [c.name];
       /* The GNBDUFunction itself must exist before its first
@@ -7134,13 +7149,14 @@ function genCarriers(s, inc, fmt, nodeName) {
           (sefOk ? ";sectorEquipmentFunctionRef=" + (fmt === "cmedit" ? "\"" + P + "," + sefPathForSite(s, effSefName) + "\"" : sefPathForSite(s, effSefName)) : "") +
           ";bSChannelBwDL=" + c.bw + ";bSChannelBwUL=" + c.bw +
           ";arfcnUL=" + nrArfcnUlOf(c) + ";arfcnDL=" + c.arfcn +
-          ";configuredMaxTxPower=" + effectiveCarrierPower(c);
+          ";configuredMaxTxPower=" + effectiveCarrierPower(c) +
+          (fmt === "moshell" && brRefs.txRefs.length ? ";rfBranchRxRef=" + brRefs.rxRefs.join(";") + ";rfBranchTxRef=" + brRefs.txRefs.join(";") : "");
         out.push(L(fmt, P, cp, "create", nrAttrs));
         createdCps.push(cp);
       });
       createdCps.forEach(function (cp) { out.push(L(fmt, P, cp + ",CommonBeamforming=1", "create", "commonBeamformingId=1")); });
       createdCps.forEach(function (cp) {
-        emitBranchRefs(cp);
+        emitBranchRefs(cp, brRefs, fmt === "moshell");
         if (sefOk && carrierViaTransceivers(s, c)) {
           /* Transceiver-built NR carrier (AIR/AAS, branches mode
              off): emitBranchRefs above is a no-op for it by design,
@@ -7266,12 +7282,15 @@ function genCells(s, inc, fmt, nodeName, ratOnly) {
       var rach = trim(c.rachRootSequence || "") || ["201", "501", "301"][myLteIdx % 3];
       var earfcnDl = Number(car.arfcn) || 0;
       var bwK = Number(car.bw) * 1000 || 0;
-      /* sectorCarrierRef is a SINGLE DN reference (the cell sits on
-         exactly ONE SectorCarrier): one quoted full DN in cmedit —
-         never a bracket list. In Moshell the value starts bracketed
-         here, and the set-line breakdown strips it to the bare
-         relative DN on its own set line (see moshellSetLines). */
-      var scRef = fmt === "cmedit" ? "\"" + P + "," + carrierPathOf(s, car) + "\"" : "[" + carrierPathOf(s, car) + "]";
+      /* sectorCarrierRef is a SEQUENCE in the ECIM 26.Q2 model
+         (EUtranCellFDD.sectorCarrierRef, 0..12) — cmedit renders it
+         as a bracketed list of quoted full DNs:
+         sectorCarrierRef=["..."]. The generator assigns one
+         carrier per cell, so the list holds one entry. In Moshell
+         the value starts bracketed here, and the set-line breakdown
+         strips it to the bare relative DN on its own set line
+         (see moshellSetLines) — the single value stays plain. */
+      var scRef = fmt === "cmedit" ? "[\"" + P + "," + carrierPathOf(s, car) + "\"]" : "[" + carrierPathOf(s, car) + "]";
       var cellAttrs = "eUtranCellFDDId=" + ciliQ(fmt, c.name) +
         ",additionalPlmnList=[{mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2}]" +
         ",additionalPlmnReservedList=[false,false,false,false,false]" +
@@ -7372,12 +7391,15 @@ function genNrCellBlock(s, fmt, nrCells) {
       ";cellLocalId=" + nrCellLocalIdOf(s, c) +
       ";rachRootSequence=" + rachOf(c, idx) +
       ";nRPCI=" + pci +
-      /* nRSectorCarrierRef is a SINGLE DN reference (the cell sits
-         on exactly ONE NRSectorCarrier): one quoted full DN in
-         cmedit — never a bracket list. In Moshell the value starts
-         bracketed here, and the set-line breakdown strips it to
-         the bare relative DN on its own set line (moshellSetLines). */
-      ";nRSectorCarrierRef=" + (fmt === "cmedit" ? "\"" + P + "," + nrCarrierPathOf(s, car, c.name) + "\"" : "[" + nrCarrierPathOf(s, car, c.name) + "]") +
+      /* nRSectorCarrierRef is a SEQUENCE in the ECIM 26.Q2 model
+         (NRCellDU.nRSectorCarrierRef, 0..6) — cmedit renders it as
+         a bracketed list of quoted full DNs:
+         nRSectorCarrierRef=["..."]. The generator assigns one
+         carrier per cell, so the list holds one entry. In Moshell
+         the value starts bracketed here, and the set-line breakdown
+         strips it to the bare relative DN on its own set line
+         (moshellSetLines) — the single value stays plain. */
+      ";nRSectorCarrierRef=" + (fmt === "cmedit" ? "[\"" + P + "," + nrCarrierPathOf(s, car, c.name) + "\"]" : "[" + nrCarrierPathOf(s, car, c.name) + "]") +
       ";nRTAC=" + c.tac +
       ";rachPreambleFormat=RACH_PREAMBLE_FORMAT_00" +
       ";ssbFrequency=" + nrSsbFrequencyOf(car) +
