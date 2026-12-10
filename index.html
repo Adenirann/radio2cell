@@ -5484,6 +5484,25 @@ function moshellSetValue(val) {
     var entries = splitTopLevelCommas(val.slice(1, -1)).map(function (e) { return trim(e); });
     var oneDn = entries.length > 0 && entries.every(function (e) { return /^[A-Z][A-Za-z0-9_]*=[^,]*$/.test(e); });
     if (oneDn) return entries.join(",");
+    /* Struct lists in Moshell (the user's rule): a bracketed list
+       whose entries are ALL parenthesised structs — additionalPlmnList
+       [(mcc=…,mnc=…,mncLength=…),…] — breaks to the bare members
+       joined by ";", no brackets, no parentheses:
+         additionalPlmnList mcc=414,mnc=110,mncLength=3;mcc=1,mnc=1,mncLength=2;…
+       A list whose entries are ALL braced structs — pLMNIdList
+       [{mcc=310,mnc=410},{mcc=414,mnc=110}] — keeps its braces and
+       joins by ";" the same way:
+         pLMNIdList {mcc=310,mnc=410};{mcc=414,mnc=110}
+       Single structs that never arrive bracketed (adminQualityLevel,
+       minQualityLevel, timeHoldoverAlarmConfig, gNodeBPlmnId,
+       pLMNId) never reach this branch and stay untouched, as do
+       plain scalar lists (additionalPlmnReservedList, dlAttenuation),
+       which keep the bare comma form below. cmedit never passes
+       through here — its bracketed struct lists stay byte-identical. */
+    var allParenStructs = entries.length > 0 && entries.every(function (e) { return e.length >= 2 && e.charAt(0) === "(" && e.charAt(e.length - 1) === ")"; });
+    if (allParenStructs) return entries.map(function (e) { return e.slice(1, -1); }).join(";");
+    var allBraceStructs = entries.length > 0 && entries.every(function (e) { return e.length >= 2 && e.charAt(0) === "{" && e.charAt(e.length - 1) === "}"; });
+    if (allBraceStructs) return entries.join(";");
     return val.slice(1, -1);
   }
   return val;
