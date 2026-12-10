@@ -5334,30 +5334,59 @@ function stripIdentityAttr(rest, path) {
   kept.forEach(function (k, i) { out += (i === 0 ? "" : k.sep) + k.seg; });
   return trim(out);
 }
-/* ---------- CMEDIT attribute separator: comma + space ----------
-   The user's format rule for CMEDIT (ENM CLI) output ONLY: a line
-   carrying MULTIPLE attributes separates them with COMMA + SPACE —
-   attr1=value1, attr2=value2, attr3=value3 — never a bare comma or
-   a semicolon (the ";" style is the NR / Moshell form and stays in
-   Moshell). Enforced here, once, on the attribute string of every
-   cmedit create / set line as it passes through L(), so all stages
-   and all presets obey it without each call site restating it:
-     · quoted values pass through untouched — a quoted DN reference
-       value keeps its internal commas with NO following space, so
-       they are never mistaken for separators;
-     · bracketed / parenthesised / braced values (lists, structs)
-       keep their internals byte-identical — only TOP-LEVEL
-       separators are rewritten;
-     · an UNQUOTED DN value (positionRef=SubNetwork=…,MeContext=…,…,
-       the Stage 7 profile-ref DNs, gNBIdRef) keeps its internal
-       commas bare: once a value has begun as a DN, a comma followed
-       by a Capitalised class name (MeContext=, Equipment=, …) is a
-       DN segment boundary, not an attribute boundary;
-     · a single-attribute string comes back byte-identical.
-   Moshell output never passes through here: L() applies this on
-   its cmedit branch only, after the identity strip. */
-function cmeditAttrSep(rest) {
-  if (!rest || (rest.indexOf(",") < 0 && rest.indexOf(";") < 0)) return rest;
+/* ---------- CMEDIT line normaliser (the user's rules, field review
+   2026-12-10 — this REVERSES the 2026-12-09 comma + space rule) ----------
+   ENM cmedit parses a create / set attribute block as ONE token, so:
+     · attributes are separated by a comma with NO following space —
+       attr1=value1,attr2=value2 — in the attribute list itself, inside
+       [...] arrays and inside {...} structs alike. A ", " anywhere in
+       the block makes ENM read the next attribute as an unexpected
+       positional argument and the command fails;
+     · a reference (moRef) value containing commas — any DN — must be
+       double-quoted, or cmedit splits the DN at its commas: a single
+       DN becomes one quoted scalar ("..."), a list of DNs becomes the
+       bracketed list of quoted DNs (["...","..."]);
+     · naming (identity) attributes are case-sensitive MOM names —
+       the exact camelCase spellings in CMEDIT_ATTR_RENAMES below;
+       the old spellings on the left never reach the output.
+   Enforced here, once, on the attribute string of every cmedit
+   create / set line as it passes through L(), so all stages and all
+   presets obey without each call site restating it. Splitting keeps
+   the discipline the old separator pass had: quotes and bracket /
+   brace groups are never split inside, and once a value has begun
+   as a DN (ClassName=…) its commas before Capitalised class names
+   are DN segment boundaries, not attribute boundaries. Quoted
+   values keep their internals byte-identical. Moshell output never
+   passes through here: L() applies this on its cmedit branch only,
+   after the identity strip. */
+var CMEDIT_ATTR_RENAMES = {
+  "RiPortId": "riPortId", "RfPortId": "rfPortId",
+  "FieldReplaceableUnitId": "fieldReplaceableUnitId",
+  "EcBusId": "ecBusId", "CpriLinkIqDataId": "cpriLinkIqDataId",
+  "riportref1": "riPortRef1", "riportref2": "riPortRef2",
+  "AntennaUnitGroupid": "antennaUnitGroupId", "antennaunitid": "antennaUnitId",
+  "AntennaSubunitid": "antennaSubunitId", "AuPortid": "auPortId",
+  "RfBranchId": "rfBranchId",
+  "SectorEquipmentFunctionId": "sectorEquipmentFunctionId",
+  "ReportConfigEUtraInterFreqPmId": "reportConfigEUtraInterFreqPmId",
+  "AnrFunctionId": "anrFunctionId", "AnrFunctionNRId": "anrFunctionNRId",
+  "AnrFunctionEUtranId": "anrFunctionEUtranId",
+  "McpcPSCellProfileId": "mcpcPSCellProfileId", "McpcPCellProfileId": "mcpcPCellProfileId",
+  "McfbCellProfileId": "mcfbCellProfileId", "IntraFreqMCCellProfileId": "intraFreqMCCellProfileId",
+  "McpcPCellProfileRef": "mcpcPCellProfileRef", "McfbCellProfileRef": "mcfbCellProfileRef",
+  "SynchronizationId": "synchronizationId", "TimeSyncIOId": "timeSyncIOId",
+  "GnssInfoId": "gnssInfoId", "RadioEquipmentClockId": "radioEquipmentClockId",
+  "RadioEquipmentClockReferenceId": "radioEquipmentClockReferenceId",
+  "ExternalGNodeBFunctionId": "externalGNodeBFunctionId",
+  "ExternalGUtranCellId": "externalGUtranCellId", "GUtranCellRelationId": "gUtranCellRelationId",
+  "ExternalENodeBFunctionId": "externalENodeBFunctionId",
+  "ExternalEUtranCellId": "externalEUtranCellId", "EUtranCellRelationId": "eUtranCellRelationId",
+  "NRCellRelationId": "nRCellRelationId"
+};
+/* Split a cmedit attribute string into its top-level attributes
+   ("," or ";" outside quotes and outside () [] {} groups, followed
+   by a name= token; unquoted DN values keep their segment commas). */
+function cmeditSplitAttrs(rest) {
   var attrs = [], cur = "";
   var depth = 0, inQ = false, inDN = false, seenEq = false;
   for (var i = 0; i < rest.length; i++) {
@@ -5388,8 +5417,49 @@ function cmeditAttrSep(rest) {
     cur += ch;
   }
   attrs.push(cur);
-  if (attrs.length < 2) return rest;
-  return attrs.map(function (a) { return trim(a); }).join(", ");
+  return attrs;
+}
+/* A value is a DN when every comma-separated part of it is a
+   ClassName=value segment (SubNetwork=…,MeContext=…,Equipment=1,…). */
+function cmeditIsDnValue(v) {
+  if (!v || v.indexOf(",") < 0) return false;
+  var parts = v.split(",");
+  for (var i = 0; i < parts.length; i++) if (!/^[A-Za-z][A-Za-z0-9_]*=/.test(parts[i])) return false;
+  return true;
+}
+/* Remove every space that follows a comma outside quoted strings —
+   top level, inside [...] arrays and inside {...} structs alike. */
+function cmeditStripCommaSpaces(str) {
+  var out = "", inQ = false;
+  for (var i = 0; i < str.length; i++) {
+    var ch = str.charAt(i);
+    if (inQ) { out += ch; if (ch === '"') inQ = false; continue; }
+    if (ch === '"') { inQ = true; out += ch; continue; }
+    out += ch;
+    if (ch === ",") while (i + 1 < str.length && str.charAt(i + 1) === " ") i++;
+  }
+  return out;
+}
+function cmeditNormAttr(seg) {
+  seg = cmeditStripCommaSpaces(trim(seg));
+  var m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(seg);
+  if (!m) return seg;
+  var name = CMEDIT_ATTR_RENAMES[m[1]] || m[1];
+  var val = seg.slice(m[0].length);
+  /* Quote DN-valued attributes: an unquoted value that is one DN
+     becomes one quoted scalar; a space-separated run of DNs (the
+     transceiverRef form) becomes the bracketed list of quoted DNs.
+     Bracketed / braced / already-quoted values pass untouched. */
+  if (val && val.charAt(0) !== '"' && val.charAt(0) !== "[" && val.charAt(0) !== "{") {
+    var toks = val.split(" ");
+    if (toks.length > 1 && toks.every(cmeditIsDnValue)) val = "[" + toks.map(function (t) { return "\"" + t + "\""; }).join(",") + "]";
+    else if (cmeditIsDnValue(val)) val = "\"" + val + "\"";
+  }
+  return name + "=" + val;
+}
+function cmeditAttrSep(rest) {
+  if (!rest) return rest;
+  return cmeditSplitAttrs(rest).map(cmeditNormAttr).join(",");
 }
 /* ---------- Moshell set-line breakdown (the user's rule) ----------
    In Moshell a set line carries ONE attribute: a multi-attribute
@@ -5409,7 +5479,7 @@ function cmeditAttrSep(rest) {
    existing form (attr=value, or the STL space form for reference
    lists) — only multi-attribute lines break down. Creates keep
    their structure (bare cr + the set line(s) after it); cmedit is
-   untouched (whole lines, comma + space separator).
+   untouched (whole lines, spaceless commas — see cmeditAttrSep).
    splitMoshellAttrs mirrors cmeditAttrSep's discipline: top-level
    separators only (quotes / brackets / structs are never split
    inside), and once a value has begun as a DN (ClassName=…) its
@@ -5542,8 +5612,9 @@ function L(fmt, prefix, path, verb, rest) {
        line itself — untouched. A cmedit set line never does: strip
        it, and omit the line entirely if nothing else remains. */
     if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; }
-    /* The CMEDIT separator rule (comma + space between attributes)
-       — applied AFTER the identity strip, on create and set lines
+    /* The CMEDIT normaliser (spaceless commas, quoted DN values,
+       exact MOM naming-attribute case — see cmeditAttrSep) —
+       applied AFTER the identity strip, on create and set lines
        only; cmedit action lines keep their own shape. */
     if ((verb === "create" || verb === "set") && rest) rest = cmeditAttrSep(rest);
     return "cmedit " + verb + " " + prefix + (path ? "," + path : "") + (rest ? " " + rest : "");
@@ -5889,18 +5960,21 @@ function enbIdOf(s) { return trim((s && s.enbId) || "") || "1"; }
 /* ExternalENodeBFunction id for the NR-side LTE view (§20 step 4):
    auto<mcc>_<mnc>_<mncLength>_<enbId>. */
 function extEnbNameOf(s) { var pl = plmnOf(s); return "auto" + pl.mcc + "_" + pl.mnc + "_" + pl.len + "_" + enbIdOf(s); }
-/* BrmBackupManager backup action (N066 step 1), in the
-   scripts' own short form: cmedit action <node> BrmBackupManager=1
-   createBackup.(name="<label>") — the label is the full backup name
-   (PRE_<site> / POST_<site> for the NR build). Moshell uses act. */
+/* BrmBackupManager backup action (N066 step 1). The label is the
+   full backup name (PRE_<site> / POST_<site> for the NR build).
+   cmedit addresses BrmBackupManager by its FULL FDN (field review
+   2026-12-10: the short "cmedit action <node> BrmBackupManager=1"
+   form does not resolve in ENM) —
+     cmedit action SubNetwork=ONRM_ROOT_MO,MeContext=<node>,ManagedElement=<node>,SystemFunctions=1,BrM=1,BrmBackupManager=1 createBackup.(name="<label>")
+   Moshell keeps its short act form, unchanged. */
 function backupActionLine(fmt, meName, label) {
-  if (fmt === "cmedit") return "cmedit action " + meName + " BrmBackupManager=1 createBackup.(name=\"" + label + "\")";
+  if (fmt === "cmedit") return "cmedit action SubNetwork=" + SUBNETWORK_AUTO + ",MeContext=" + meName + ",ManagedElement=" + meName + ",SystemFunctions=1,BrM=1,BrmBackupManager=1 createBackup.(name=\"" + label + "\")";
   return "act BrmBackupManager=1 createBackup.(name=\"" + label + "\")";
 }
 
 /* RiLink create shape (the user's confirmed format): everything on
-   the create line, attributes separated by ", " —
-     cmedit:  cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,RiLink=<n> riLinkId=<n>, riportref1="<full DN source RiPort>", riportref2="<full DN radio RiPort>"
+   the create line —
+     cmedit:  cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,RiLink=<n> riLinkId=<n>,riPortRef1="<full DN source RiPort>",riPortRef2="<full DN radio RiPort>" (spaceless commas + the exact MOM names riPortRef1/2 via the cmedit normaliser)
      moshell: create Equipment=1,RiLink=<n> riLinkId=<n>, riportref1=<source RiPort path>, riportref2=<radio RiPort path>
    riportref1 is the SOURCE unit's RiPort — FieldReplaceableUnit=<BBU>
    with its lettered port, FieldReplaceableUnit=<upstream radio> with
@@ -6888,6 +6962,22 @@ function genCarriers(s, inc, fmt, nodeName) {
   out.push(comment(fmt, "============================================================"));
   var carList = orderedCarriers(s, nodeName ? inc.carriers.filter(function (c) { return homeBbuOfCarrier(s, c) === nodeName; }) : inc.carriers);
   var nrBackupDone = false;
+  /* CMEDIT ONLY (field review 2026-12-10): the PRE backup opens the
+     stage — it is emitted here, above the first function create
+     (ENodeBFunction=1 / GNBDUFunction=1), so the baseline backup is
+     taken before any Stage 5 create runs. The Moshell act line is
+     NOT moved: it keeps its in-loop position below (the emitter,
+     backupActionLine, is shared between the formats; only the
+     cmedit call is hoisted). */
+  if (fmt === "cmedit") {
+    var firstNrCar = null;
+    carList.forEach(function (c) { if (!firstNrCar && c.rat === "NR") firstNrCar = c; });
+    if (firstNrCar) {
+      nrBackupDone = true;
+      out.push(backupActionLine(fmt, meContextOfBbu(s, homeBbuOfCarrier(s, firstNrCar)), "PRE_" + safeName(s.name)));
+      out.push(comment(fmt, "  ^ PRE backup before the whole Stage 5 build on this node (BrmBackupManager, N066 flow) — the POST backup closes the NR cell build in Stage 7"));
+    }
+  }
   var funcDone = {};
   carList.forEach(function (c) {
     var P = cmPrefixForCarrier(s, c);
@@ -6940,7 +7030,8 @@ function genCarriers(s, inc, fmt, nodeName) {
          per the user's rule: branch refs are NEVER in the carrier
          create. cmedit sets them in ONE set command, rfBranchRxRef
          FIRST then rfBranchTxRef, as bracket lists of quoted full
-         DNs (LTE separator ", " between the two attributes; NR ";").
+         DNs (the two attributes spaceless-comma joined by the
+         cmedit normaliser, whatever separator the source used).
          Moshell sets them as TWO set lines, one per attribute, in
          the user's corrected list form — the Stage 4 SEF form:
          attribute name, a space, then the ManagedElement-relative
@@ -7165,7 +7256,7 @@ function genCells(s, inc, fmt, nodeName, ratOnly) {
          relative DN on its own set line (see moshellSetLines). */
       var scRef = fmt === "cmedit" ? "\"" + P + "," + carrierPathOf(s, car) + "\"" : "[" + carrierPathOf(s, car) + "]";
       var cellAttrs = "eUtranCellFDDId=" + ciliQ(fmt, c.name) +
-        ",additionalPlmnList=[(mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2)]" +
+        ",additionalPlmnList=[{mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2},{mcc=1,mnc=1,mncLength=2}]" +
         ",additionalPlmnReservedList=[false,false,false,false,false]" +
         ",administrativeState=" + ciliQ(fmt, "LOCKED") +
         ",cellBarred=" + ciliQ(fmt, "BARRED") +
@@ -7316,14 +7407,17 @@ function genNrCellBlock(s, fmt, nrCells) {
   featNodes.forEach(function (h) {
     var Pf = cmPrefixForBbu(s, h);
     feats.forEach(function (f) {
-      /* His NR add files' own form: the set lands on the bare node
-         DN — "cmedit set <node DN> FeatureState=CXC… featureState=
-         ACTIVATED --force". Moshell keeps the Lm=1 MO form. */
-      if (fmt === "cmedit") out.push("cmedit set " + Pf + " FeatureState=" + f + " featureState=ACTIVATED --force");
+      /* The set targets the FeatureState's FULL FDN in both
+         dialects (field review 2026-12-10: on the bare node DN,
+         "cmedit set <node DN> FeatureState=CXC…" does not resolve
+         unambiguously — unlike cmedit get, set does not search
+         recursively; the full …,SystemFunctions=1,Lm=1,FeatureState=
+         CXC… FDN does). */
+      if (fmt === "cmedit") out.push("cmedit set " + Pf + ",SystemFunctions=1,Lm=1,FeatureState=" + f + " featureState=ACTIVATED --force");
       else out.push(L(fmt, Pf, "SystemFunctions=1,Lm=1,FeatureState=" + f, "set", "featureState=ACTIVATED --force"));
     });
   });
-  out.push(comment(fmt, "  ^ FeatureState activations (" + feats.length + (featNodes.length > 1 ? ", per node" : "") + ") — " + (featInfo.custom ? "the Site settings NR feature list" : "his standard set: the 19 activations carried by every NR add file (C-band / DoD / n66), including the NGS codes CXC4012015 + CXC4011018; override the list in Site settings (\"NR FeatureState activations\")") + " — ACTIVATED --force, on the bare node DN as in his add files"));
+  out.push(comment(fmt, "  ^ FeatureState activations (" + feats.length + (featNodes.length > 1 ? ", per node" : "") + ") — " + (featInfo.custom ? "the Site settings NR feature list" : "his standard set: the 19 activations carried by every NR add file (C-band / DoD / n66), including the NGS codes CXC4012015 + CXC4011018; override the list in Site settings (\"NR FeatureState activations\")") + " — ACTIVATED --force, each on its full SystemFunctions=1,Lm=1 FDN"));
   /* ANR functions — his AnrFunction_EndcX2 build, per node with NR
      cells: AnrFunction=1 under GNBCUCPFunction, then AnrFunctionNR
      (ENDC X2 enabled) and AnrFunctionEUtran under it. */
@@ -7447,9 +7541,9 @@ function genSync(s, fmt, nodeName) {
       var encV = fmt === "cmedit" ? "\"" + P + "," + enc + "\"" : enc;
       out.push(L(fmt, P, sp + ",TimeSyncIO=1", "create", "TimeSyncIOId=1,compensationDelay=0,encapsulation=" + encV + ",filterTime=12"));
       out.push(L(fmt, P, sp + ",TimeSyncIO=1,GnssInfo=1", "create", "GnssInfoId=1,multipleGnssWanted=GPS_GLONASS"));
-      out.push(L(fmt, P, sp + ",RadioEquipmentClock=1", "create", "RadioEquipmentClockId=1,bfnOffset=0,freqDeviationThreshold=5000,minQualityLevel=(qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK),selectionProcessMode=QL_ENABLED,timeHoldoverAlarmConfig=(enable=false,filterTime=3)"));
+      out.push(L(fmt, P, sp + ",RadioEquipmentClock=1", "create", "RadioEquipmentClockId=1,bfnOffset=0,freqDeviationThreshold=5000,minQualityLevel={qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK},selectionProcessMode=QL_ENABLED,timeHoldoverAlarmConfig={enable=false,filterTime=3}"));
       clockCreated = true;
-      out.push(L(fmt, P, sp + ",RadioEquipmentClock=1,RadioEquipmentClockReference=1", "create", "RadioEquipmentClockReferenceId=1,adminQualityLevel=(qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK),administrativeState=UNLOCKED,encapsulation=" + encV + ",holdOffTime=1000,priority=" + pri + ",useQLFrom=RECEIVED_QL,waitToRestoreTime=60"));
+      out.push(L(fmt, P, sp + ",RadioEquipmentClock=1,RadioEquipmentClockReference=1", "create", "RadioEquipmentClockReferenceId=1,adminQualityLevel={qualityLevelValueOptionI=SSU_A,qualityLevelValueOptionII=STU,qualityLevelValueOptionIII=UNK},administrativeState=UNLOCKED,encapsulation=" + encV + ",holdOffTime=1000,priority=" + pri + ",useQLFrom=RECEIVED_QL,waitToRestoreTime=60"));
       out.push(comment(fmt, "  ^ GPS synchronisation for " + (b.name || "this node") + " (September §19 build): TimeSyncIO (encapsulation -> " + bbuUnit + " SyncPort=1, filterTime=12) + GnssInfo (GPS_GLONASS) + RadioEquipmentClock + its reference (priority " + pri + " — this node's sync priority input; holdOffTime=1000, waitToRestoreTime=60) — on a two-node site each node builds its own under its own prefix. No timeZone set follows: DateAndTime is not created by this build, so nothing here sets an attribute on an MO the script never creates."));
     } else if (srcName === "IEEE 1588") {
       out.push(ST(fmt, P, sp, "syncRefType=IEEE_1588"));
@@ -7567,13 +7661,14 @@ function genRelations(s, inc, fmt, nodeName) {
      EUtranFreqRelation=<earfcn> create (once per cell + frequency)
      carrying eUtranFreqRelationId, cellReselectionPriority (1 on the
      cell's own frequency, 3 on other frequencies) and the
-     eutranFrequencyRef in his exact form — it starts with
-     "ManagedElement=<node>," followed by the full DN — and one
+     eutranFrequencyRef as a clean full DN — it starts with
+     SubNetwork=ONRM_ROOT_MO (field review 2026-12-10: the earlier
+     form prepended a duplicated "ManagedElement=<node>," before
+     SubNetwork, which ENM rejects) — and one
      EUtranCellRelation=<target> create under the target's frequency
-     relation per neighbour, carrying neighborCellRef (same
-     ManagedElement-first form, pointing at the target cell's full
-     DN) and eUtranCellRelationId. NR relations keep the CU-level
-     NRCellRelation shape below. */
+     relation per neighbour, carrying neighborCellRef (the target
+     cell's full DN, same clean form) and eUtranCellRelationId.
+     NR relations keep the CU-level NRCellRelation shape below. */
   var freqRelDone = {};
   var eutraNetDone = {};
   function lteFreqRelation(P, srcCell, srcCar, earfcn) {
@@ -7591,9 +7686,8 @@ function genRelations(s, inc, fmt, nodeName) {
     var srcCar0 = carrierOf(s, srcCell);
     var pri = String(earfcn) === String(srcCar0 ? srcCar0.arfcn : "") ? "1" : "3";
     if (fmt === "cmedit") {
-      var me = meContextOfBbu(s, homeBbuOfCarrier(s, srcCar));
-      var ref = "ManagedElement=" + me + "," + P + "," + carrierFuncPath(s, srcCar) + ",EUtraNetwork=1,EUtranFrequency=" + earfcn;
-      out.push(L(fmt, P, fp, "create", "eUtranFreqRelationId=" + ciliQ(fmt, earfcn) + ",allowedMeasBandwidth=50,cellReselectionPriority=" + ciliQ(fmt, pri) + ", eutranFrequencyRef=" + ciliQ(fmt, ref)));
+      var ref = P + "," + carrierFuncPath(s, srcCar) + ",EUtraNetwork=1,EUtranFrequency=" + earfcn;
+      out.push(L(fmt, P, fp, "create", "eUtranFreqRelationId=" + ciliQ(fmt, earfcn) + ",allowedMeasBandwidth=50,cellReselectionPriority=" + ciliQ(fmt, pri) + ",eutranFrequencyRef=" + ciliQ(fmt, ref)));
     } else {
       out.push(L(fmt, P, fp, "create", "eUtranFreqRelationId=" + earfcn + ",allowedMeasBandwidth=50,cellReselectionPriority=" + pri + ",eutranFrequencyRef=" + carrierFuncPath(s, srcCar) + ",EUtraNetwork=1,EUtranFrequency=" + earfcn));
     }
@@ -7624,7 +7718,7 @@ function genRelations(s, inc, fmt, nodeName) {
       extGnbDone[key] = true;
       var gp = carrierFuncPath(s, srcCar) + ",GUtraNetwork=1,ExternalGNodeBFunction=" + tgtNode;
       var pl = plmnOf(s);
-      if (fmt === "cmedit") out.push(L(fmt, P, gp, "create", "ExternalGNodeBFunctionId=" + ciliQ(fmt, tgtNode) + ",gNodeBId=" + gnbIdOf(s) + ",gNodeBIdLength=" + ciliQ(fmt, "26") + ",gNodeBPlmnId=(mcc=" + pl.mcc + ",mnc=" + pl.mnc + ",mncLength=" + pl.len + ")"));
+      if (fmt === "cmedit") out.push(L(fmt, P, gp, "create", "ExternalGNodeBFunctionId=" + ciliQ(fmt, tgtNode) + ",gNodeBId=" + gnbIdOf(s) + ",gNodeBIdLength=" + ciliQ(fmt, "26") + ",gNodeBPlmnId={mcc=" + pl.mcc + ",mnc=" + pl.mnc + ",mncLength=" + pl.len + "}"));
       else out.push(L(fmt, P, gp, "create", "ExternalGNodeBFunctionId=" + tgtNode + ",gNodeBId=" + gnbIdOf(s) + ",gNodeBIdLength=26,gNodeBPlmnId=(mcc=" + pl.mcc + ",mnc=" + pl.mnc + ",mncLength=" + pl.len + ")"));
       out.push(comment(fmt, "  ^ ExternalGNodeBFunction for the NR node " + tgtNode + " (gNB ID " + gnbIdOf(s) + " — Site settings; TermPointToGNB is not emitted: it needs the gNB IP from the transport design)"));
     }
@@ -7693,8 +7787,7 @@ function genRelations(s, inc, fmt, nodeName) {
     lteFreqRelation(P, srcCell, carrierOf(s, srcCell), earfcn);
     var rp = cellPathOf(s, srcCell) + ",EUtranFreqRelation=" + earfcn + ",EUtranCellRelation=" + tgtName;
     if (fmt === "cmedit") {
-      var tMe = (tgtPrefix.match(/MeContext=([^,]+)/) || ["", ""])[1];
-      var ref = "ManagedElement=" + tMe + "," + tgtPrefix + "," + tgtPath;
+      var ref = tgtPrefix + "," + tgtPath;
       out.push(L(fmt, P, rp, "create", "neighborCellRef=" + ciliQ(fmt, ref) + ",eUtranCellRelationId=" + ciliQ(fmt, tgtName)));
     } else {
       out.push(L(fmt, P, rp, "create", "neighborCellRef=" + tgtPath + ",eUtranCellRelationId=" + tgtName));
@@ -7780,7 +7873,7 @@ function genRelations(s, inc, fmt, nodeName) {
            sits under the source cell's own-frequency EUtranFreqRelation
            (its earfcn is not part of the hand-entered row), and its
            neighborCellRef points at the target cell on the entered
-           neighbour node, in his ManagedElement-first form. */
+           neighbour node, as a clean full DN from SubNetwork=. */
         var extPrefix = "SubNetwork=ONRM_ROOT_MO,MeContext=" + (r.targetNode || "") + ",ManagedElement=" + (r.targetNode || "");
         lteCellRelation(P, srcCell, srcCar.arfcn, r.target, extPrefix, carrierFuncPath(s, srcCar) + ",EUtranCellFDD=" + r.target);
       }
