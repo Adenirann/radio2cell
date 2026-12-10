@@ -5334,6 +5334,63 @@ function stripIdentityAttr(rest, path) {
   kept.forEach(function (k, i) { out += (i === 0 ? "" : k.sep) + k.seg; });
   return trim(out);
 }
+/* ---------- CMEDIT attribute separator: comma + space ----------
+   The user's format rule for CMEDIT (ENM CLI) output ONLY: a line
+   carrying MULTIPLE attributes separates them with COMMA + SPACE —
+   attr1=value1, attr2=value2, attr3=value3 — never a bare comma or
+   a semicolon (the ";" style is the NR / Moshell form and stays in
+   Moshell). Enforced here, once, on the attribute string of every
+   cmedit create / set line as it passes through L(), so all stages
+   and all presets obey it without each call site restating it:
+     · quoted values pass through untouched — a quoted DN reference
+       value keeps its internal commas with NO following space, so
+       they are never mistaken for separators;
+     · bracketed / parenthesised / braced values (lists, structs)
+       keep their internals byte-identical — only TOP-LEVEL
+       separators are rewritten;
+     · an UNQUOTED DN value (positionRef=SubNetwork=…,MeContext=…,…,
+       the Stage 7 profile-ref DNs, gNBIdRef) keeps its internal
+       commas bare: once a value has begun as a DN, a comma followed
+       by a Capitalised class name (MeContext=, Equipment=, …) is a
+       DN segment boundary, not an attribute boundary;
+     · a single-attribute string comes back byte-identical.
+   Moshell output never passes through here: L() applies this on
+   its cmedit branch only, after the identity strip. */
+function cmeditAttrSep(rest) {
+  if (!rest || (rest.indexOf(",") < 0 && rest.indexOf(";") < 0)) return rest;
+  var attrs = [], cur = "";
+  var depth = 0, inQ = false, inDN = false, seenEq = false;
+  for (var i = 0; i < rest.length; i++) {
+    var ch = rest.charAt(i);
+    if (inQ) { cur += ch; if (ch === '"') inQ = false; continue; }
+    if (ch === '"') { inQ = true; cur += ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; cur += ch; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; cur += ch; continue; }
+    if (depth === 0 && (ch === "," || ch === ";")) {
+      var j = i + 1;
+      while (j < rest.length && rest.charAt(j) === " ") j++;
+      var m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest.slice(j));
+      if (m && rest.charAt(j + m[0].length) === "=") {
+        /* Inside an unquoted DN value, a comma before a Capitalised
+           class name belongs to the DN — keep it bare. */
+        if (inDN && ch === "," && /^[A-Z]/.test(m[0])) { cur += ch; continue; }
+        attrs.push(cur); cur = ""; inDN = false; seenEq = false; i = j - 1; continue;
+      }
+      cur += ch; continue;
+    }
+    if (depth === 0 && ch === "=" && !seenEq) {
+      seenEq = true; cur += ch;
+      /* A value that itself opens with ClassName= is a DN value:
+         its commas are segment boundaries, not separators. */
+      if (/^[A-Z][A-Za-z0-9_]*=/.test(rest.slice(i + 1))) inDN = true;
+      continue;
+    }
+    cur += ch;
+  }
+  attrs.push(cur);
+  if (attrs.length < 2) return rest;
+  return attrs.map(function (a) { return trim(a); }).join(", ");
+}
 /* Line builders per dialect. cmedit: full MO path. moshell: MO path relative to ManagedElement. */
 function L(fmt, prefix, path, verb, rest) {
   if (fmt === "cmedit") {
@@ -5341,6 +5398,10 @@ function L(fmt, prefix, path, verb, rest) {
        line itself — untouched. A cmedit set line never does: strip
        it, and omit the line entirely if nothing else remains. */
     if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; }
+    /* The CMEDIT separator rule (comma + space between attributes)
+       — applied AFTER the identity strip, on create and set lines
+       only; cmedit action lines keep their own shape. */
+    if ((verb === "create" || verb === "set") && rest) rest = cmeditAttrSep(rest);
     return "cmedit " + verb + " " + prefix + (path ? "," + path : "") + (rest ? " " + rest : "");
   }
   if (verb === "create") {
