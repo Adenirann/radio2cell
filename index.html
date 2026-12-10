@@ -5391,6 +5391,113 @@ function cmeditAttrSep(rest) {
   if (attrs.length < 2) return rest;
   return attrs.map(function (a) { return trim(a); }).join(", ");
 }
+/* ---------- Moshell set-line breakdown (the user's rule) ----------
+   In Moshell a set line carries ONE attribute: a multi-attribute
+   set line breaks into one set line per attribute, the relative
+   DN target repeated on each line, in the shape
+     set <path> <attribute> <value>
+   — attribute name, a space, then the value in Moshell form:
+   arrays as bare comma lists WITHOUT brackets ([5,5,…] -> 5,5,…),
+   references relative and unquoted, and a multi-valued reference
+   keeps its semicolon form on its single line (a bracketed DN
+   list becomes the semicolon-joined relative DNs). His Stage 3
+   acceptance block (RfBranch):
+     set Equipment=1,AntennaUnitGroup=3,RfBranch=13 auPortRef Equipment=1,AntennaUnitGroup=3,AntennaUnit=3,AntennaSubunit=1,AuPort=1
+     set Equipment=1,AntennaUnitGroup=3,RfBranch=13 dlAttenuation 5,5,5,…
+     set Equipment=1,AntennaUnitGroup=3,RfBranch=13 rfPortRef Equipment=1,FieldReplaceableUnit=RRU-9,RfPort=A
+   A set line that already carries ONE attribute keeps its exact
+   existing form (attr=value, or the STL space form for reference
+   lists) — only multi-attribute lines break down. Creates keep
+   their structure (bare cr + the set line(s) after it); cmedit is
+   untouched (whole lines, comma + space separator).
+   splitMoshellAttrs mirrors cmeditAttrSep's discipline: top-level
+   separators only (quotes / brackets / structs are never split
+   inside), and once a value has begun as a DN (ClassName=…) its
+   commas before Capitalised class names are segment boundaries,
+   not attribute boundaries. One value form needs a named guard:
+   an UNBRACKETED semicolon-joined DN list as a value (the AIR
+   SEF create's rfBranchRef -> Transceiver paths, riLinkRef,
+   syncRiPortCandidate) — there a ";" before another Equipment=…
+   DN is list-internal (no attribute is named Equipment, so the
+   guard cannot eat a real attribute boundary), exactly as STL's
+   space-form lists read. */
+function splitMoshellAttrs(rest) {
+  var head = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest);
+  if (!head || rest.charAt(head[0].length) !== "=") return [rest];
+  var segs = [], cur = "", attrName = head[0];
+  var depth = 0, inQ = false, inDN = false, seenEq = false;
+  for (var i = 0; i < rest.length; i++) {
+    var ch = rest.charAt(i);
+    if (inQ) { cur += ch; if (ch === '"') inQ = false; continue; }
+    if (ch === '"') { inQ = true; cur += ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; cur += ch; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; cur += ch; continue; }
+    if (depth === 0 && (ch === "," || ch === ";")) {
+      var j = i + 1;
+      while (j < rest.length && rest.charAt(j) === " ") j++;
+      var m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest.slice(j));
+      if (m && rest.charAt(j + m[0].length) === "=") {
+        if (inDN && ch === "," && /^[A-Z]/.test(m[0])) { cur += ch; continue; }
+        if (inDN && ch === ";" && m[0] === "Equipment") { cur += ch; continue; }
+        segs.push(cur); cur = ""; attrName = m[0]; inDN = false; seenEq = false; i = j - 1; continue;
+      }
+      cur += ch; continue;
+    }
+    if (depth === 0 && ch === "=" && !seenEq) {
+      seenEq = true; cur += ch;
+      if (/^[A-Z][A-Za-z0-9_]*=/.test(rest.slice(i + 1))) inDN = true;
+      continue;
+    }
+    cur += ch;
+  }
+  segs.push(cur);
+  return segs;
+}
+function splitTopLevelCommas(inner) {
+  var parts = [], cur = "", depth = 0, inQ = false;
+  for (var i = 0; i < inner.length; i++) {
+    var ch = inner.charAt(i);
+    if (inQ) { cur += ch; if (ch === '"') inQ = false; continue; }
+    if (ch === '"') { inQ = true; cur += ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+/* One attribute's value in Moshell set-line form: a bracketed
+   value loses its brackets — a bracketed SINGLE DN (auPortRef,
+   sectorCarrierRef, nRSectorCarrierRef: the bracket's contents
+   are the DN's own ClassName=value segments) becomes the bare DN,
+   its segment commas restored; any other list becomes the bare
+   comma list inside the brackets. A bracketed list of several
+   DNs is never flattened through here: its DN boundaries are not
+   recoverable from a flat comma string, so the two Moshell sites
+   that hold one (riLinkRef, syncRiPortCandidate) emit the
+   semicolon-joined DNs at the source instead. Unbracketed values
+   pass through as written. */
+function moshellSetValue(val) {
+  val = trim(val);
+  if (val.length >= 2 && val.charAt(0) === "[" && val.charAt(val.length - 1) === "]") {
+    var entries = splitTopLevelCommas(val.slice(1, -1)).map(function (e) { return trim(e); });
+    var oneDn = entries.length > 0 && entries.every(function (e) { return /^[A-Z][A-Za-z0-9_]*=[^,]*$/.test(e); });
+    if (oneDn) return entries.join(",");
+    return val.slice(1, -1);
+  }
+  return val;
+}
+function moshellSetLines(path, rest) {
+  var segs = splitMoshellAttrs(rest);
+  if (segs.length <= 1) return ["set " + path + " " + rest];
+  return segs.map(function (seg) {
+    seg = trim(seg);
+    var eq = seg.indexOf("=");
+    if (eq < 0) return "set " + path + " " + seg;
+    return "set " + path + " " + seg.slice(0, eq) + " " + moshellSetValue(seg.slice(eq + 1));
+  });
+}
 /* Line builders per dialect. cmedit: full MO path. moshell: MO path relative to ManagedElement. */
 function L(fmt, prefix, path, verb, rest) {
   if (fmt === "cmedit") {
@@ -5407,17 +5514,17 @@ function L(fmt, prefix, path, verb, rest) {
   if (verb === "create") {
     /* Moshell shape (BASE-PATTERNS §22 + the user's clustering
        rule): a Moshell create is a bare "cr <MO>" — NO attributes
-       on the cr line — followed by ONE set line carrying the
-       create's attributes together, in the caller's own separator
-       style (commas on LTE-side MOs, semicolons on NR MOs), exactly
-       as the cmedit create carries them on its single line — MINUS
-       the identity attribute, which Moshell does not use at all:
-       the cr line's RDN already carries the identity. When the
-       identity was the create's ONLY attribute (the RiPort
-       creates), no set line follows the cr at all. */
+       on the cr line — followed by the create's attributes as set
+       lines, MINUS the identity attribute, which Moshell does not
+       use at all: the cr line's RDN already carries the identity.
+       When the identity was the create's ONLY attribute (the
+       RiPort creates), no set line follows the cr at all. The
+       attributes themselves follow the Moshell set-line breakdown
+       above: ONE set line per attribute (moshellSetLines), never
+       several attributes on one set line. */
     var lines = ["cr" + (path ? " " + path : "")];
     var setRest = stripIdentityAttr(rest, path);
-    if (setRest) lines.push("set " + path + " " + setRest);
+    if (setRest) lines = lines.concat(moshellSetLines(path, setRest));
     return lines.join("\n");
   }
   /* Moshell's action verb is "act" — the tool's own backup actions
@@ -5427,8 +5534,10 @@ function L(fmt, prefix, path, verb, rest) {
      restart was emitted as "action Equipment=1,... restartUnit..."). */
   if (verb === "action") verb = "act";
   /* A plain Moshell set line never carries the identity attribute
-     either — same strip, same omit-if-empty rule as cmedit. */
-  if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; }
+     either — same strip, same omit-if-empty rule as cmedit. And a
+     Moshell set carries ONE attribute per line: a multi-attribute
+     set breaks down via moshellSetLines (see the rule above). */
+  if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; return moshellSetLines(path, rest).join("\n"); }
   return verb + (path ? " " + path : "") + (rest ? " " + rest : "");
 }
 function CR(fmt, prefix, path, idAttr) { return L(fmt, prefix, path, "create", idAttr); }
@@ -5788,7 +5897,7 @@ function ciliQ(fmt, v) { return fmt === "cmedit" ? "\"" + v + "\"" : String(v); 
 
 /* RfBranch create shape (the user's CILI build): everything on the
    create line, attributes separated by "," —
-     cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef=["<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>"],dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
+     cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef="<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>",dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
    The AuPort model (26.Q, from the live node model — deviation
    R1): every radio has its OWN antenna set — ONE AntennaUnit +
    ONE AntennaSubunit in its antenna group — and builds through
@@ -6036,7 +6145,16 @@ function antennaSetRfMap(s, set) {
   return map;
 }
 function branchCreateAttrs(fmt, P, auPortPath, rfPortPath, bAtt, bTd) {
-  var auRef = fmt === "cmedit" ? "[\"" + P + "," + auPortPath + "\"]" : "[" + auPortPath + "]";
+  /* auPortRef is a SINGLE DN reference (the branch works through
+     exactly ONE AuPort): in cmedit it is ONE quoted full DN, exactly
+     like rfPortRef beside it — never a bracket list, and never the
+     DN split at its commas into separately quoted segments. (An
+     earlier build wrapped it as ["<full DN>"], a one-entry list;
+     ENM takes the plain quoted DN.) In Moshell the value starts
+     bracketed here, and the Moshell set-line breakdown strips it
+     to the bare relative DN on the branch's own auPortRef set
+     line (see moshellSetLines). */
+  var auRef = fmt === "cmedit" ? "\"" + P + "," + auPortPath + "\"" : "[" + auPortPath + "]";
   var rfRef = fmt === "cmedit" ? "\"" + P + "," + rfPortPath + "\"" : rfPortPath;
   return "auPortRef=" + auRef +
     ",dlAttenuation=" + list15(bAtt) +
@@ -6053,8 +6171,10 @@ function branchCreateAttrs(fmt, P, auPortPath, rfPortPath, bAtt, bTd) {
    cpriCompression=DEFAULT ("set to default"):
      create NodeSupport=1,CpriLinkIqData=1
      set NodeSupport=1,CpriLinkIqData=1 riLinkRef=["<RiLink 1>","<RiLink 2>", ...], cpriCompression=DEFAULT
-   In cmedit the list entries are quoted full DNs; in Moshell the
-   same single set is emitted with unquoted relative paths. */
+   In cmedit the list entries are quoted full DNs on the one set
+   line; in Moshell the set breaks down per the Moshell set-line
+   rule — riLinkRef as one set line with the unquoted relative DNs
+   semicolon-joined, cpriCompression on its own set line. */
 function emitCpriLinkIqData(out, fmt, P, riLinkPaths) {
   if (!riLinkPaths.length) return;
   var iqPath = "NodeSupport=1,CpriLinkIqData=1";
@@ -6064,7 +6184,7 @@ function emitCpriLinkIqData(out, fmt, P, riLinkPaths) {
     var items = riLinkPaths.map(function (rp) { return "\"" + P + "," + rp + "\""; });
     out.push(L(fmt, P, iqPath, "set", "riLinkRef=[" + items.join(",") + "], cpriCompression=DEFAULT"));
   } else {
-    out.push(L(fmt, P, iqPath, "set", "riLinkRef=[" + riLinkPaths.join(",") + "], cpriCompression=DEFAULT"));
+    out.push(L(fmt, P, iqPath, "set", "riLinkRef=" + riLinkPaths.join(";") + ", cpriCompression=DEFAULT"));
   }
   out.push(comment(fmt, "  ^ CpriLinkIqData=1: cpriCompression=DEFAULT sets it to default — no custom CPRI IQ data values; the riLinkRef list includes every RiLink built in this stage (primary, second-BBU, cascaded and XMU links alike)"));
   out.push("");
@@ -6980,7 +7100,12 @@ function genCells(s, inc, fmt, nodeName, ratOnly) {
       var rach = trim(c.rachRootSequence || "") || ["201", "501", "301"][myLteIdx % 3];
       var earfcnDl = Number(car.arfcn) || 0;
       var bwK = Number(car.bw) * 1000 || 0;
-      var scRef = fmt === "cmedit" ? "[\"" + P + "," + carrierPathOf(s, car) + "\"]" : "[" + carrierPathOf(s, car) + "]";
+      /* sectorCarrierRef is a SINGLE DN reference (the cell sits on
+         exactly ONE SectorCarrier): one quoted full DN in cmedit —
+         never a bracket list. In Moshell the value starts bracketed
+         here, and the set-line breakdown strips it to the bare
+         relative DN on its own set line (see moshellSetLines). */
+      var scRef = fmt === "cmedit" ? "\"" + P + "," + carrierPathOf(s, car) + "\"" : "[" + carrierPathOf(s, car) + "]";
       var cellAttrs = "eUtranCellFDDId=" + ciliQ(fmt, c.name) +
         ",additionalPlmnList=[(mcc=" + plmn.mcc + ",mnc=" + plmn.mnc + ",mncLength=" + plmn.len + "),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2),(mcc=1,mnc=1,mncLength=2)]" +
         ",additionalPlmnReservedList=[false,false,false,false,false]" +
@@ -7078,7 +7203,12 @@ function genNrCellBlock(s, fmt, nrCells) {
       ";cellLocalId=" + nrCellLocalIdOf(s, c) +
       ";rachRootSequence=" + rachOf(c, idx) +
       ";nRPCI=" + pci +
-      ";nRSectorCarrierRef=" + (fmt === "cmedit" ? "[\"" + P + "," + nrCarrierPathOf(s, car, c.name) + "\"]" : "[" + nrCarrierPathOf(s, car, c.name) + "]") +
+      /* nRSectorCarrierRef is a SINGLE DN reference (the cell sits
+         on exactly ONE NRSectorCarrier): one quoted full DN in
+         cmedit — never a bracket list. In Moshell the value starts
+         bracketed here, and the set-line breakdown strips it to
+         the bare relative DN on its own set line (moshellSetLines). */
+      ";nRSectorCarrierRef=" + (fmt === "cmedit" ? "\"" + P + "," + nrCarrierPathOf(s, car, c.name) + "\"" : "[" + nrCarrierPathOf(s, car, c.name) + "]") +
       ";nRTAC=" + c.tac +
       ";rachPreambleFormat=RACH_PREAMBLE_FORMAT_00" +
       ";ssbFrequency=" + nrSsbFrequencyOf(car) +
@@ -7153,7 +7283,8 @@ function genNrCellBlock(s, fmt, nrCells) {
      in the N066 order — UeMC / McpcPS / TrStPS on the NRCellCU,
      drxProfileRef + ueBbProfileRef (Default) on the NRCellDU, then
      McpcP / Mcfb / IntraFreqMC on the NRCellCU. Values are full DNs
-     in cmedit, relative paths in Moshell (as ST produced them). */
+     in cmedit, relative paths in Moshell; in Moshell the clustered
+     set breaks down to one set line per ref (moshellSetLines). */
   function refVal(Pn, rel) { return fmt === "cmedit" ? Pn + "," + rel : rel; }
   nrCells.forEach(function (c) {
     var car = carrierOf(s, c), Pn = cmPrefixForCarrier(s, car);
@@ -7278,7 +7409,7 @@ function genSync(s, fmt, nodeName) {
           var cand = candRefs.map(function (rp) { return "\"" + P + "," + rp + "\""; }).join(",");
           out.push(L(fmt, P, memberPath, "create", "nodeGroupSyncMemberId=\"" + (gi + 1) + "\",administrativestate=UNLOCKED,selectionMode=\"REFERENCE_AND_NODE_PRIORITY\",syncNodePriority=\"" + m8.priority + "\"" + (candRefs.length ? ",syncRiPortCandidate=[" + cand + "]" : "")));
         } else {
-          out.push(L(fmt, P, memberPath, "create", "nodeGroupSyncMemberId=" + (gi + 1) + ",administrativestate=UNLOCKED,selectionMode=REFERENCE_AND_NODE_PRIORITY,syncNodePriority=" + m8.priority + (candRefs.length ? ",syncRiPortCandidate=[" + candRefs.join(",") + "]" : "")));
+          out.push(L(fmt, P, memberPath, "create", "nodeGroupSyncMemberId=" + (gi + 1) + ",administrativestate=UNLOCKED,selectionMode=REFERENCE_AND_NODE_PRIORITY,syncNodePriority=" + m8.priority + (candRefs.length ? ",syncRiPortCandidate=" + candRefs.join(";") : "")));
         }
         var others = (s.bbus || []).filter(function (x) { return x.name !== b.name; }).map(function (x) { return x.name + " (" + meContextOfBbu(s, x.name) + ")"; });
         out.push(comment(fmt, "  ^ NodeGroupSyncMember=" + (gi + 1) + " — " + (b.name || "this BBU") + " joins node group " + gName + " (group ID " + gId + ") from THIS node, sync priority " + m8.priority + " (this node's sync priority for this group, NGS panel)" + (letters.length ? ", sync RiPort candidates " + letters.join(", ") + " on " + b.name : "") + (m8.syncPorts ? " — candidate ports picked in this group's NGS drop-down" : " — candidate ports on Auto: all of this node's Ri ports") + (others.length ? " · the other node(s) — " + others.join(", ") + " — define their own NodeGroupSyncMember=" + (gi + 1) + " on their own node (this stage, under their own prefix)" : "")));
