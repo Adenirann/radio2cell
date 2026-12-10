@@ -6032,7 +6032,7 @@ function ciliQ(fmt, v) { return fmt === "cmedit" ? "\"" + v + "\"" : String(v); 
 
 /* RfBranch create shape (the user's CILI build): everything on the
    create line, attributes separated by "," —
-     cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef="<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>",dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
+     cmedit create SubNetwork=ONRM_ROOT_MO,MeContext=$nodename,ManagedElement=$nodename,Equipment=1,AntennaUnitGroup=<g>,RfBranch=<n> RfBranchId="<n>",auPortRef=["<full DN>,AntennaUnitGroup=<g>,AntennaUnit=<au>,AntennaSubunit=<s>,AuPort=<k>"],dlAttenuation=[5 x15],dlTrafficDelay=[17 x15],rfPortRef="<full DN>,FieldReplaceableUnit=<radio>,RfPort=<L>",ulAttenuation=[5 x15],ulTrafficDelay=[17 x15]
    The AuPort model (26.Q, from the live node model — deviation
    R1): every radio has its OWN antenna set — ONE AntennaUnit +
    ONE AntennaSubunit in its antenna group — and builds through
@@ -6280,16 +6280,19 @@ function antennaSetRfMap(s, set) {
   return map;
 }
 function branchCreateAttrs(fmt, P, auPortPath, rfPortPath, bAtt, bTd) {
-  /* auPortRef is a SINGLE DN reference (the branch works through
-     exactly ONE AuPort): in cmedit it is ONE quoted full DN, exactly
-     like rfPortRef beside it — never a bracket list, and never the
-     DN split at its commas into separately quoted segments. (An
-     earlier build wrapped it as ["<full DN>"], a one-entry list;
-     ENM takes the plain quoted DN.) In Moshell the value starts
-     bracketed here, and the Moshell set-line breakdown strips it
-     to the bare relative DN on the branch's own auPortRef set
-     line (see moshellSetLines). */
-  var auRef = fmt === "cmedit" ? "\"" + P + "," + auPortPath + "\"" : "[" + auPortPath + "]";
+  /* auPortRef is a LIST in the ECIM 26.Q2 node model — a sequence
+     of moRef, maxLength 4 — while rfPortRef beside it stays a
+     single scalar moRef. So in cmedit auPortRef renders as a
+     bracketed list of quoted full DNs:
+       auPortRef=["SubNetwork=ONRM_ROOT_MO,..."]
+     (the generator assigns ONE AuPort per branch, so the list
+     holds that one DN; spaceless commas per the cmedit rule).
+     rfPortRef keeps its bare quoted scalar form — do not bracket
+     it. In Moshell nothing changes: the value starts bracketed
+     here as the internal list form, and the Moshell set-line
+     breakdown strips it to the plain relative DN inside the crn
+     block (see moshellSetLines), exactly one AuPort per branch. */
+  var auRef = fmt === "cmedit" ? "[\"" + P + "," + auPortPath + "\"]" : "[" + auPortPath + "]";
   var rfRef = fmt === "cmedit" ? "\"" + P + "," + rfPortPath + "\"" : rfPortPath;
   return "auPortRef=" + auRef +
     ",dlAttenuation=" + list15(bAtt) +
