@@ -5258,18 +5258,105 @@ function riLinkNodeBbu(s, r, second) {
 function cmPrefix(s) {
   return cmPrefixForBbu(s, (s.bbus && s.bbus[0]) ? s.bbus[0].name : "");
 }
+/* ---------- identity attributes: create carries them, set never does ----------
+   An MO's identity attribute is the one named after its own last DN
+   class + "Id" (case-insensitive): FieldReplaceableUnit →
+   fieldReplaceableUnitId, RiPort → RiPortId, RfPort → RfPortId,
+   AlarmPort → alarmPortId, and the equivalent on every other class
+   the generator creates. The rule, per dialect:
+     · cmedit — the identity attribute rides on the create line
+       (where every create call site already puts it); a set line
+       NEVER carries it.
+     · Moshell — identity attributes are dropped ENTIRELY: the cr
+       line's RDN already IS the identity (cr …RiPort=A — the A is
+       the id), so no RiPortId / fieldReplaceableUnitId / alarmPortId
+       / RfPortId attribute appears anywhere in Moshell output.
+   Every generated line in both dialects is built by L() below, so
+   the rule is enforced there, once: stripIdentityAttr removes the
+   identity attribute (wherever it sits in the attribute list) from
+   any attribute string bound for a set line, and from a Moshell
+   create's attribute string before it becomes the set line after
+   the cr. A set line left with no attributes at all is omitted —
+   L() returns "" for it, which the stage builders already treat
+   as a blank line and the lean output collapses away. All other
+   attributes keep their exact place, order and separator style. */
+function identityAttrName(path) {
+  if (!path) return "";
+  var last = path.slice(path.lastIndexOf(",") + 1);
+  var eq = last.indexOf("=");
+  if (eq < 0) return "";
+  var cls = trim(last.slice(0, eq));
+  return cls ? (cls + "Id").toLowerCase() : "";
+}
+/* Split an attribute string into its attributes at top-level
+   separators ("," or ";" outside quotes and outside () [] {} groups,
+   followed by a name= token). Values legitimately contain commas
+   inside quotes, structs and lists — and inside reference values
+   like positionRef=Equipment=1,Cabinet=1,… — so the split remembers
+   the exact separator text before every attribute and the rebuild
+   in stripIdentityAttr rejoins with those same separators: apart
+   from a removed identity attribute, the string comes back
+   byte-identical. */
+function splitAttrs(rest) {
+  var segs = [], seps = [], cur = "", pendingSep = "";
+  var depth = 0, inQ = false;
+  for (var i = 0; i < rest.length; i++) {
+    var ch = rest.charAt(i);
+    if (inQ) { cur += ch; if (ch === '"') inQ = false; continue; }
+    if (ch === '"') { inQ = true; cur += ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    if (depth === 0 && (ch === "," || ch === ";")) {
+      var j = i + 1, sp = "";
+      while (j < rest.length && rest.charAt(j) === " ") { sp += " "; j++; }
+      if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(rest.slice(j))) {
+        segs.push(cur); seps.push(pendingSep);
+        cur = ""; pendingSep = ch + sp; i = j - 1; continue;
+      }
+    }
+    cur += ch;
+  }
+  segs.push(cur); seps.push(pendingSep);
+  return { segs: segs, seps: seps };
+}
+function stripIdentityAttr(rest, path) {
+  if (!rest) return rest;
+  var idName = identityAttrName(path);
+  if (!idName) return rest;
+  var parts = splitAttrs(rest), kept = [], changed = false;
+  parts.segs.forEach(function (seg, idx) {
+    var m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(seg);
+    if (m && m[1].toLowerCase() === idName) { changed = true; return; }
+    kept.push({ seg: seg, sep: parts.seps[idx] });
+  });
+  if (!changed) return rest;
+  var out = "";
+  kept.forEach(function (k, i) { out += (i === 0 ? "" : k.sep) + k.seg; });
+  return trim(out);
+}
 /* Line builders per dialect. cmedit: full MO path. moshell: MO path relative to ManagedElement. */
 function L(fmt, prefix, path, verb, rest) {
-  if (fmt === "cmedit") return "cmedit " + verb + " " + prefix + (path ? "," + path : "") + (rest ? " " + rest : "");
+  if (fmt === "cmedit") {
+    /* cmedit creates carry the identity attribute on the create
+       line itself — untouched. A cmedit set line never does: strip
+       it, and omit the line entirely if nothing else remains. */
+    if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; }
+    return "cmedit " + verb + " " + prefix + (path ? "," + path : "") + (rest ? " " + rest : "");
+  }
   if (verb === "create") {
     /* Moshell shape (BASE-PATTERNS §22 + the user's clustering
        rule): a Moshell create is a bare "cr <MO>" — NO attributes
-       on the cr line — followed by ONE set line carrying ALL the
+       on the cr line — followed by ONE set line carrying the
        create's attributes together, in the caller's own separator
        style (commas on LTE-side MOs, semicolons on NR MOs), exactly
-       as the cmedit create carries them on its single line. */
+       as the cmedit create carries them on its single line — MINUS
+       the identity attribute, which Moshell does not use at all:
+       the cr line's RDN already carries the identity. When the
+       identity was the create's ONLY attribute (the RiPort
+       creates), no set line follows the cr at all. */
     var lines = ["cr" + (path ? " " + path : "")];
-    if (rest) lines.push("set " + path + " " + rest);
+    var setRest = stripIdentityAttr(rest, path);
+    if (setRest) lines.push("set " + path + " " + setRest);
     return lines.join("\n");
   }
   /* Moshell's action verb is "act" — the tool's own backup actions
@@ -5278,6 +5365,9 @@ function L(fmt, prefix, path, verb, rest) {
      cmedit syntax into Moshell output (the Stage 8 NGS cold
      restart was emitted as "action Equipment=1,... restartUnit..."). */
   if (verb === "action") verb = "act";
+  /* A plain Moshell set line never carries the identity attribute
+     either — same strip, same omit-if-empty rule as cmedit. */
+  if (verb === "set" && rest) { rest = stripIdentityAttr(rest, path); if (!rest) return ""; }
   return verb + (path ? " " + path : "") + (rest ? " " + rest : "");
 }
 function CR(fmt, prefix, path, idAttr) { return L(fmt, prefix, path, "create", idAttr); }
