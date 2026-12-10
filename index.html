@@ -5458,7 +5458,7 @@ function genEquipment(s, inc, fmt, nodeName) {
     } else {
     /* ONE create carrying the BBU FRU's attributes together
        (clustered): id, type, positionRef. */
-    out.push(L(fmt, P, path, "create", "fieldReplaceableUnitId=" + ciliQ(fmt, bbuFru) + ", fieldReplaceableUnitType=" + (b.tech === "NR" ? "BASEBAND_NR" : "BASEBAND") + ", positionRef=" + (fmt === "cmedit" ? P + "," : "") + "Equipment=1,Cabinet=1,Subrack=" + (isMultiNode(s) ? 1 : i + 1)));
+    out.push(L(fmt, P, path, "create", "fieldReplaceableUnitId=" + ciliQ(fmt, bbuFru) + ", fieldReplaceableUnitType=" + (b.tech === "NR" ? "BASEBAND_NR" : "BASEBAND") + ", positionRef=" + (fmt === "cmedit" ? P + "," : "") + "Equipment=1,Cabinet=1"));
     out.push(comment(fmt, "  ^ BBU " + b.name + (b.type ? " — " + b.type + " —" : " —") + " built as FieldReplaceableUnit=" + bbuFru + ": its BBU ID is the numeric identity (set in the BBU table); the name \"" + b.name + "\" is a free-form label and never appears as a FieldReplaceableUnit"));
     /* BBU Ri ports — create the letters this BBU actually uses
        (primary RiLinks plus the second RiLinks of shared radios).
